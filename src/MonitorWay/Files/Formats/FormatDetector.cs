@@ -1,6 +1,5 @@
 namespace Kododo.MonitorWay.Files.Formats;
 
-/// <summary>Chooses the format of a file from its first lines.</summary>
 internal static class FormatDetector
 {
     private const int SampleLines = 200;

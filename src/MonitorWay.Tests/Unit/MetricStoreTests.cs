@@ -62,6 +62,17 @@ public class MetricStoreTests
     }
 
     [Fact]
+    public void APointFromTheSlotsPreviousRound_DoesNotWipeTheCurrentPeriod()
+    {
+        using var store = Create();
+        Record(store, Requests, 5);
+        store.Record(Requests, [], Now.AddSeconds(-3600), new Measurement(1));
+
+        var group = Assert.Single(store.Aggregate(Requests.Key, Now.AddMinutes(-1), Now, [])!.Groups);
+        Assert.Equal(5, group.Buckets[^1]!.Sum);
+    }
+
+    [Fact]
     public void Gauge_KeepsAverageMinMaxAndLast()
     {
         using var store = Create();
@@ -135,6 +146,249 @@ public class MetricStoreTests
         Assert.Equal([4L + 4, 8, 3, 0], total.Histogram!);
         // The minimum and maximum of a running total cover the whole process, not a period.
         Assert.True(double.IsInfinity(total.Min));
+    }
+
+    [Fact]
+    public void CumulativeCounter_OfSeveralInstances_KeepsTheIncreaseOfEach()
+    {
+        using var store = Create();
+        // Two replicas report the same series, each with its own running total.
+        foreach (var (instance, total) in new[] { ("a", 100d), ("b", 1000d), ("a", 110d), ("b", 1005d), ("a", 111d) })
+        {
+            store.Record(Requests, [], Now, new Measurement(total), cumulative: true, instance: instance);
+            _time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Equal(10 + 5 + 1, Assert.Single(store.Aggregate(Requests.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total.Sum);
+    }
+
+    [Fact]
+    public void CumulativeHistogram_OfSeveralInstances_KeepsTheIncreaseOfEach()
+    {
+        using var store = Create();
+        store.Record(Duration, [], Now, new Measurement(2, 10, null, null, Bounds, [6, 4, 0, 0]), cumulative: true, instance: "a");
+        store.Record(Duration, [], Now, new Measurement(50, 100, null, null, Bounds, [60, 40, 0, 0]), cumulative: true, instance: "b");
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Duration, [], Now, new Measurement(3, 12, null, null, Bounds, [7, 5, 0, 0]), cumulative: true, instance: "a");
+        store.Record(Duration, [], Now, new Measurement(51, 103, null, null, Bounds, [61, 42, 0, 0]), cumulative: true, instance: "b");
+
+        var total = Assert.Single(store.Aggregate(Duration.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total;
+        Assert.Equal(2 + 3, total.Count);
+        Assert.Equal(1 + 1, total.Sum, 6);
+        Assert.Equal([1L + 1, 1 + 2, 0, 0], total.Histogram!);
+    }
+
+    [Fact]
+    public void CumulativeCounter_ANewStart_IsARestartEvenWhenTheTotalIsHigher()
+    {
+        using var store = Create();
+        var first = Now;
+        store.Record(Requests, [], Now, new Measurement(100), cumulative: true, start: first);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Requests, [], Now, new Measurement(105), cumulative: true, start: first);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        // Restarted and busy: 200 since its start, not 95 more than before.
+        var second = Now.AddSeconds(-5);
+        store.Record(Requests, [], Now, new Measurement(200), cumulative: true, start: second);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        // A send of the earlier process retried late is left out.
+        store.Record(Requests, [], Now, new Measurement(110), cumulative: true, start: first);
+        store.Record(Requests, [], Now, new Measurement(207), cumulative: true, start: second);
+
+        Assert.Equal(5 + 200 + 7, Assert.Single(store.Aggregate(Requests.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total.Sum);
+    }
+
+    [Fact]
+    public void CumulativeCounter_APointOlderThanTheLastTaken_IsLeftOut()
+    {
+        using var store = Create();
+        var start = Now;
+        store.Record(Requests, [], Now, new Measurement(100), cumulative: true, start: start);
+        _time.Advance(TimeSpan.FromSeconds(20));
+        store.Record(Requests, [], Now, new Measurement(120), cumulative: true, start: start);
+        // Out of order: the point between them arrives last; without a start time either, as from the SDK.
+        store.Record(Requests, [], Now.AddSeconds(-10), new Measurement(110), cumulative: true, start: start);
+        store.Record(Requests, [], Now, new Measurement(120), cumulative: true);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Requests, [], Now, new Measurement(125), cumulative: true, start: start);
+
+        Assert.Equal(20 + 5, Assert.Single(store.Aggregate(Requests.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total.Sum);
+    }
+
+    [Fact]
+    public void CumulativeCounter_APointFromAClockAhead_DoesNotHoldBackTheLaterOnes()
+    {
+        using var store = Create();
+        var start = Now;
+        store.Record(Requests, [], Now, new Measurement(100), cumulative: true, start: start);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        // The sender's clock is a year ahead for one point; the store keeps it at the time of receipt.
+        store.Record(Requests, [], Now, new Measurement(110), cumulative: true, start: start, sent: Now.AddYears(1));
+        _time.Advance(TimeSpan.FromSeconds(10));
+        // NTP set the clock back: the next point is a new starting point, taken without an increase.
+        store.Record(Requests, [], Now, new Measurement(115), cumulative: true, start: start);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Requests, [], Now, new Measurement(118), cumulative: true, start: start);
+        // A point sent again late is still left out.
+        store.Record(Requests, [], Now.AddSeconds(-10), new Measurement(115), cumulative: true, start: start);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Requests, [], Now, new Measurement(120), cumulative: true, start: start);
+
+        Assert.Equal(10 + 3 + 2, Assert.Single(store.Aggregate(Requests.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total.Sum);
+    }
+
+    [Fact]
+    public void CumulativeCounter_AClockAlwaysAhead_StillLeavesOutPointsSentAgain()
+    {
+        using var store = Create();
+        var ahead = TimeSpan.FromMinutes(5);
+        store.Record(Requests, [], Now, new Measurement(100), cumulative: true, sent: Now + ahead);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Requests, [], Now, new Measurement(110), cumulative: true, sent: Now + ahead);
+        // Sent again, from the same clock: not a new starting point.
+        store.Record(Requests, [], Now, new Measurement(100), cumulative: true, sent: Now + ahead - TimeSpan.FromSeconds(10));
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Requests, [], Now, new Measurement(113), cumulative: true, sent: Now + ahead);
+
+        Assert.Equal(10 + 3, Assert.Single(store.Aggregate(Requests.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total.Sum);
+    }
+
+    [Fact]
+    public void CumulativeHistogram_ANewStart_CountsTheWholeTotal()
+    {
+        using var store = Create();
+        var first = Now;
+        store.Record(Duration, [], Now, new Measurement(2, 10, null, null, Bounds, [6, 4, 0, 0]), cumulative: true, start: first);
+        _time.Advance(TimeSpan.FromSeconds(10));
+        store.Record(Duration, [], Now, new Measurement(30, 50, null, null, Bounds, [20, 20, 10, 0]), cumulative: true, start: Now.AddSeconds(-1));
+
+        var total = Assert.Single(store.Aggregate(Duration.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total;
+        Assert.Equal(50, total.Count);
+        Assert.Equal([20L, 20, 10, 0], total.Histogram!);
+    }
+
+    [Fact]
+    public void CumulativeCounter_OfReplicasWithoutAnInstance_FollowsTheLatestStartedInsteadOfMixingThem()
+    {
+        using var store = Create();
+        var a = Now.AddHours(-2);
+        var b = Now.AddHours(-1);
+        // Neither names its instance; each reports its own running total.
+        foreach (var (start, total) in new[] { (a, 100d), (b, 1000d), (a, 110d), (b, 1005d), (a, 111d), (b, 1007d) })
+        {
+            store.Record(Requests, [], Now, new Measurement(total), cumulative: true, start: start);
+            _time.Advance(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Equal(5 + 2, Assert.Single(store.Aggregate(Requests.Key, Now.AddMinutes(-5), Now, [])!.Groups).Total.Sum);
+    }
+
+    [Fact]
+    public void Histogram_WithOtherBoundsOfTheSameCount_DoesNotMixTheirBuckets()
+    {
+        using var store = Create();
+        Record(store, Duration, new Measurement(1, 4, null, null, Bounds, [1, 1, 1, 1]));
+        // Same number of buckets, other bounds: the counts are left out, the count and sum are kept.
+        Record(store, Duration, new Measurement(10, 4, null, null, [1, 5, 10], [0, 0, 0, 4]));
+
+        var total = Assert.Single(store.Aggregate(Duration.Key, Now.AddMinutes(-1), Now, [])!.Groups).Total;
+        Assert.Equal(8, total.Count);
+        Assert.Equal([1L, 1, 1, 1], total.Histogram!);
+    }
+
+    [Fact]
+    public void Instances_OverTheLimit_AreCountedWhenForgotten()
+    {
+        using var store = Create();
+        for (var i = 0; i < MemoryMetricStore.MaxInstancesPerSeries + 3; i++)
+            store.Record(Requests, [], Now, new Measurement(1), cumulative: true, instance: $"replica-{i}");
+
+        Assert.Equal(3, store.ForgottenInstances);
+    }
+
+    [Fact]
+    public void Quantile_OfAHistogramWithoutBounds_UsesTheMeasuredRange()
+    {
+        var bucket = new MetricBucket { Count = 4, Min = 1, Max = 3, Histogram = [4] };
+
+        Assert.Equal(2, MetricStats.Quantile([], bucket, 0.5)!.Value, 6);
+        Assert.Null(MetricStats.Quantile([], new MetricBucket { Count = 4, Histogram = [4] }, 0.5));
+        Assert.Null(MetricStats.Quantile(Bounds, new MetricBucket { Count = 4, Histogram = [4] }, 0.5));
+    }
+
+    [Fact]
+    public void Histogram_WithoutBounds_GivesPercentilesInsteadOfFailing()
+    {
+        using var store = Create();
+        Record(store, Duration, new Measurement(8, 4, 1, 3, [], [4]));
+
+        var timeline = store.Aggregate(Duration.Key, Now.AddMinutes(-1), Now, [])!;
+        var group = Assert.Single(timeline.Groups);
+        Assert.Equal(2, MetricStats.Value(MetricKind.Histogram, "p50", group.Total, 10, timeline.Bounds)!.Value, 6);
+    }
+
+    [Fact]
+    public void ValuesThatAreNotFiniteNumbers_AreNotKept()
+    {
+        using var store = Create();
+        Record(store, Memory, double.NaN);
+        Record(store, Memory, double.PositiveInfinity);
+        Record(store, Memory, 5);
+        Record(store, Duration, new Measurement(1, 2, double.NegativeInfinity, double.NaN, [double.NaN, 1], [1, 1, 0]));
+
+        var gauge = Assert.Single(store.Aggregate(Memory.Key, Now.AddMinutes(-1), Now, [])!.Groups);
+        Assert.Equal(5, gauge.Total.Average);
+        Assert.Equal(5, gauge.Total.Max);
+        var histogram = Assert.Single(store.Aggregate(Duration.Key, Now.AddMinutes(-1), Now, [])!.Groups);
+        Assert.Equal(2, histogram.Total.Count);
+        Assert.Null(histogram.Total.Histogram);
+        Assert.Null(MetricStats.Value(MetricKind.Histogram, "max", histogram.Total, 10, null));
+    }
+
+    [Fact]
+    public void Statistics_ThatOverflow_AreLeftOut()
+    {
+        var bucket = new MetricBucket { Sum = double.MaxValue, Count = 1, Average = double.PositiveInfinity, Last = double.NaN };
+
+        Assert.Null(MetricStats.Value(MetricKind.Gauge, "avg", bucket, 10, null));
+        Assert.Null(MetricStats.Value(MetricKind.Gauge, "last", bucket, 10, null));
+        Assert.Null(MetricStats.Value(MetricKind.Counter, "rate", bucket, 0.1, null));
+    }
+
+    [Fact]
+    public void Buckets_ThatArriveLater_AreCountedInTheMemoryLimit()
+    {
+        using var unlimited = Create();
+        Record(unlimited, Duration, new Measurement(1, 1));
+        var withoutBuckets = unlimited.GetStats().Bytes;
+        Record(unlimited, Duration, new Measurement(1, 1, null, null, Bounds, [1, 0, 0, 0]));
+        var withBuckets = unlimited.GetStats().Bytes;
+        Assert.True(withBuckets > withoutBuckets);
+        Assert.NotNull(Assert.Single(unlimited.Aggregate(Duration.Key, Now.AddMinutes(-1), Now, [])!.Groups).Total.Histogram);
+
+        // Room for the series, not for its buckets: they are not kept.
+        using var limited = Create(o => o.MaxTotalBytes = withoutBuckets);
+        Record(limited, Duration, new Measurement(1, 1));
+        Record(limited, Duration, new Measurement(1, 1, null, null, Bounds, [1, 0, 0, 0]));
+        Assert.Equal(withoutBuckets, limited.GetStats().Bytes);
+        var group = Assert.Single(limited.Aggregate(Duration.Key, Now.AddMinutes(-1), Now, [])!.Groups);
+        Assert.Equal(2, group.Total.Count);
+        Assert.Null(group.Total.Histogram);
+    }
+
+    [Fact]
+    public void TooManyBounds_AreNotKept()
+    {
+        using var store = Create();
+        var bounds = Enumerable.Range(1, MemoryMetricStore.MaxBounds + 1).Select(i => (double)i).ToArray();
+        var counts = new long[bounds.Length + 1];
+        counts[0] = 1;
+
+        Record(store, Duration, new Measurement(1, 1, null, null, bounds, counts));
+
+        var timeline = store.Aggregate(Duration.Key, Now.AddMinutes(-1), Now, [])!;
+        Assert.Null(timeline.Bounds);
+        Assert.Equal(1, Assert.Single(timeline.Groups).Total.Count);
     }
 
     [Fact]

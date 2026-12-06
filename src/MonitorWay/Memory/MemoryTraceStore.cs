@@ -72,7 +72,6 @@ internal sealed class MemoryTraceStore : IDisposable
     /// <summary>Whether the OpenTelemetry SDK exports traces to the store.</summary>
     public bool IsExportedTo { get; set; }
 
-    /// <summary>Adds an ended span to its trace.</summary>
     /// <param name="size">Approximate memory the span takes, for the limits.</param>
     public void Add(TraceSpan span, int size)
     {

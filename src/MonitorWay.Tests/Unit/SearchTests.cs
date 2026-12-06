@@ -146,6 +146,16 @@ public class SearchTests
         Assert.True(LogQueryMatcher.Create(new LogQuery(ExcludedCategories: ["Any"])).Matches(uncategorized));
     }
 
+    [Theory]
+    [InlineData("(?<=GET )/orders")]
+    [InlineData(@"(\w+) \1")]
+    [InlineData("(?>a+)b")]
+    public void UnsupportedRegex_IsAnInvalidQuery(string pattern)
+    {
+        var e = Assert.Throws<ArgumentException>(() => LogQueryMatcher.Create(new LogQuery(Text: pattern, Regex: true)));
+        Assert.StartsWith("The regular expression cannot be used", e.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Categories_ApplyToRegexSearch()
     {

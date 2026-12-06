@@ -36,7 +36,7 @@ async function choose(page, service) {
   await page.goto(`${base}/monitor/#/traces`);
   record('traces: service picker', await visible(page.getByTestId('service-picker')));
   await choose(page, 'warehouse');
-  const search = page.getByPlaceholder('Search spans, services, attributes…');
+  const search = page.getByPlaceholder('Search spans, services, attributes');
   record('traces: picker sets the search', (await search.inputValue()) === 'service:warehouse', await search.inputValue());
   await page.waitForTimeout(800);
   const rows = await page.getByTestId('trace-row').allInnerTexts();
@@ -52,7 +52,7 @@ async function choose(page, service) {
   await page.goto(`${base}/monitor/#/logs`);
   await visible(page.getByTestId('log-row'));
   await choose(page, 'warehouse');
-  const logSearch = page.getByPlaceholder('Search messages, categories, exceptions, properties…');
+  const logSearch = page.getByPlaceholder('Search messages, categories, exceptions, properties');
   record('logs: picker sets the search', (await logSearch.inputValue()) === 'service:warehouse', await logSearch.inputValue());
   await page.waitForTimeout(1200);
   const entries = await page.getByTestId('log-row').allInnerTexts();
@@ -69,7 +69,7 @@ async function choose(page, service) {
 
   // Metrics: the warehouse's own instruments, sent as running totals.
   await page.goto(`${base}/monitor/#/metrics`);
-  await page.getByPlaceholder('Find an instrument…').fill('warehouse.reservations');
+  await page.getByPlaceholder('Find a metric').fill('warehouse.reservations');
   await page.getByTestId('metric-item').first().click();
   await choose(page, 'warehouse');
   record('metrics: service in the address', page.url().includes('svc=warehouse'), page.url());

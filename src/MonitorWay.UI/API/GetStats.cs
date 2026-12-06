@@ -35,7 +35,7 @@ internal sealed class GetStatsHandler(LogSources sources, TimeProvider time) : I
         return new Stats(
             levels.OrderBy(l => Enum.Parse<LogLevel>(l.Level)).ToArray(),
             stats.Pools.Select(Pool.From).ToArray(),
-            stats.TotalBytes, stats.MaxTotalBytes, stats.LastId, stats.Now);
+            stats.TotalBytes, stats.MaxTotalBytes, stats.LastId, stats.Now, source.Version);
     }
 
     private Stats FileStats(FileStats stats)

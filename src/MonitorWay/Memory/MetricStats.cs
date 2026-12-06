@@ -15,7 +15,11 @@ internal static class MetricStats
 
     /// <summary>A statistic of a bucket, or <c>null</c> when the bucket has nothing to say about it.</summary>
     /// <param name="seconds">Length of the period, for rates.</param>
-    public static double? Value(MetricKind kind, string stat, MetricBucket? bucket, double seconds, double[]? bounds)
+    public static double? Value(MetricKind kind, string stat, MetricBucket? bucket, double seconds, double[]? bounds) =>
+        // A sum that overflowed is not a number to show, and JSON has no way to write it.
+        Compute(kind, stat, bucket, seconds, bounds) is { } value && double.IsFinite(value) ? value : null;
+
+    private static double? Compute(MetricKind kind, string stat, MetricBucket? bucket, double seconds, double[]? bounds)
     {
         if (bucket is null)
             return null;
@@ -51,13 +55,20 @@ internal static class MetricStats
     /// </summary>
     public static double? Quantile(double[]? bounds, MetricBucket bucket, double q)
     {
-        if (bounds is null || bucket.Histogram is not { } counts || bucket.Count == 0)
+        if (bounds is null || bucket.Histogram is not { } counts || counts.Length != bounds.Length + 1 || bucket.Count == 0)
             return null;
         var total = counts.Sum();
         if (total == 0)
             return null;
 
         var hasRange = !double.IsInfinity(bucket.Min) && !double.IsInfinity(bucket.Max);
+        if (bounds.Length == 0)
+        {
+            // A single bucket with no bounds: only the measured range says where the values are.
+            if (!hasRange)
+                return null;
+            return bucket.Min + (bucket.Max - bucket.Min) * Math.Clamp(q, 0, 1);
+        }
         var rank = q * total;
         long seen = 0;
         for (var i = 0; i < counts.Length; i++)

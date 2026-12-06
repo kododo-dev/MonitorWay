@@ -165,4 +165,24 @@ public class ReadTests
         Assert.Equal(3, subscription.TakeDropped());
         Assert.Equal(0, subscription.TakeDropped());
     }
+
+    [Fact]
+    public async Task Subscription_GetsEntriesInTheOrderOfTheirIds_WhenLoggedFromManyThreads()
+    {
+        using var buffer = TestBuffer.Create();
+        const int Threads = 8, PerThread = 2_000;
+        using var subscription = buffer.Subscribe(Threads * PerThread);
+
+        await Task.WhenAll(Enumerable.Range(0, Threads).Select(_ => Task.Run(() =>
+        {
+            for (var i = 0; i < PerThread; i++)
+                buffer.Append(TestBuffer.Entry(LogLevel.Information));
+        })));
+
+        var ids = new List<long>();
+        while (subscription.Reader.TryRead(out var entry))
+            ids.Add(entry.Id);
+        Assert.Equal(Threads * PerThread, ids.Count);
+        Assert.Equal(ids.Order(), ids);
+    }
 }

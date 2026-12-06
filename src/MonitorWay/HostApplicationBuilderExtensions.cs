@@ -4,6 +4,7 @@ using Kododo.MonitorWay.Sources;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using OpenTelemetry.Logs;
 
 namespace Kododo.MonitorWay;
@@ -45,25 +46,21 @@ public static class HostApplicationBuilderExtensions
         builder.Services.TryAddSingleton<IgnoredRequests>();
         builder.Services.TryAddSingleton(sp => new ServiceDirectory(sp.GetRequiredService<TimeProvider>()));
 
-        // The logs exported by OpenTelemetry are kept in memory; the retention comes from AddMemoryBuffer or configuration.
         var memoryOptions = logWayBuilder.MemoryBufferOrDefault();
         MemoryLogBuffer.Validate(memoryOptions);
         builder.Services.AddSingleton(sp => new MemoryLogBuffer(
             memoryOptions, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IgnoredRequests>()));
 
-        // So are the traces, whole, once complete; the retention comes from ConfigureTraces or configuration.
         var traceOptions = logWayBuilder.TracesOrDefault();
         traceOptions.Validate();
         builder.Services.AddSingleton(sp => new MemoryTraceStore(
             traceOptions, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IgnoredRequests>(),
             sp.GetRequiredService<MemoryErrorStore>()));
 
-        // The metrics, as time series in three resolutions.
         var metricOptions = logWayBuilder.MetricsOrDefault();
         metricOptions.Validate();
         builder.Services.AddSingleton(sp => new MemoryMetricStore(metricOptions, sp.GetRequiredService<TimeProvider>()));
 
-        // The exceptions of the logs and the spans, grouped.
         var errorOptions = logWayBuilder.ErrorsOrDefault();
         errorOptions.Validate();
         builder.Services.AddSingleton(sp => new MemoryErrorStore(errorOptions, sp.GetRequiredService<TimeProvider>()));
@@ -87,7 +84,8 @@ public static class HostApplicationBuilderExtensions
                 }
             }
             builder.Services.AddSingleton(sp => new FileSourceRegistry(
-                patterns, builder.Environment.ContentRootPath, sp.GetRequiredService<TimeProvider>()));
+                patterns, builder.Environment.ContentRootPath, sp.GetRequiredService<TimeProvider>(),
+                sp.GetService<ILoggerFactory>()?.CreateLogger<FileSourceRegistry>()));
             builder.Services.AddHostedService(sp => sp.GetRequiredService<FileSourceRegistry>());
         }
     }

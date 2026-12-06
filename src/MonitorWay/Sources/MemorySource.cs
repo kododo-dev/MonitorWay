@@ -4,7 +4,6 @@ using Kododo.MonitorWay.Querying;
 
 namespace Kododo.MonitorWay.Sources;
 
-/// <summary>The in-memory buffer as a log source.</summary>
 internal sealed class MemorySource(MemoryLogBuffer buffer) : ILogSource
 {
     public const string SourceId = "memory";
@@ -14,7 +13,8 @@ internal sealed class MemorySource(MemoryLogBuffer buffer) : ILogSource
     public string Id => SourceId;
     public string Name => "Memory";
     public string Kind => "memory";
-    public long Version => 0;
+    /// <summary>The buffer's <see cref="MemoryLogBuffer.Instance"/>: ids of another buffer mean other entries.</summary>
+    public long Version => buffer.Instance;
 
     public ReadResult ReadBefore(long? beforeId, int count, LogQueryMatcher matcher, CancellationToken cancellationToken)
     {

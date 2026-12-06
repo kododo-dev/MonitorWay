@@ -42,10 +42,10 @@
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
 
     <!-- MonitorWay.UI -->
-    <PackageVersion Include="Kododo.Reiho.AspNetCore" Version="3.0.0" />
-    <PackageVersion Include="Kododo.Way.Shell" Version="3.0.0" />
+    <PackageVersion Include="Kododo.Reiho.AspNetCore" Version="4.0.0-preview.1" />
+    <PackageVersion Include="Kododo.Way.Shell" Version="4.0.0-preview.1" />
     <!-- MonitorWay.Mcp -->
-    <PackageVersion Include="Kododo.Reiho.AspNetCore.Mcp" Version="3.0.0" />
+    <PackageVersion Include="Kododo.Reiho.AspNetCore.Mcp" Version="4.0.0-preview.1" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
 
     <!-- Benchmarks -->

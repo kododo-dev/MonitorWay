@@ -61,9 +61,21 @@ public class TraceApiTests
         var client = app.GetTestClient();
 
         await client.GetAsync("/fail");
-        app.Services.GetRequiredService<MemoryTraceStore>().Tick();
 
-        var page = await PostAsync<TracesPageDto>(app, "GetTraces", new { query = new { text = "status:error http.route:/fail" } });
+        // The test server answers before the request's span ends, so the trace is read once the span has been stored.
+        var store = app.Services.GetRequiredService<MemoryTraceStore>();
+        TracesPageDto page;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        do
+        {
+            store.Tick();
+            page = await PostAsync<TracesPageDto>(app, "GetTraces", new { query = new { text = "status:error http.route:/fail" } });
+            if (page.Traces.Length > 0)
+                break;
+            await Task.Delay(20);
+        }
+        while (DateTime.UtcNow < deadline);
+
         var row = Assert.Single(page.Traces);
         Assert.Equal("500", row.StatusCode);
         Assert.True(row.ErrorCount > 0);

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import Box from '@mui/material/Box';
-import { useTheme } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
+import { useI18n } from '../i18n/i18n';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 
@@ -27,6 +28,7 @@ interface Props {
 /** Time series drawn with uPlot: an axis in local time, a legend with the values under the cursor, drag to select. */
 const TimeChart = ({ times, series, format, height = 200, bars, onSelect }: Props) => {
   const theme = useTheme();
+  const { t, lang } = useI18n();
   const target = useRef<HTMLDivElement>(null);
   const chart = useRef<uPlot | null>(null);
   // Read by the chart's callbacks, so new functions do not rebuild it.
@@ -36,16 +38,16 @@ const TimeChart = ({ times, series, format, height = 200, bars, onSelect }: Prop
   });
 
   const isDark = theme.palette.mode === 'dark';
-  const shape = JSON.stringify([series.map(s => [s.label, s.color]), height, bars, isDark]);
+  const shape = JSON.stringify([series.map(s => [s.label, s.color]), height, bars, isDark, lang]);
 
   useEffect(() => {
     const element = target.current;
     if (!element) return;
     const axis = {
       stroke: theme.palette.text.secondary,
-      font: "11px 'IBM Plex Mono', monospace",
-      grid: { stroke: isDark ? '#2e2e2e' : '#ececec', width: 1 },
-      ticks: { stroke: isDark ? '#2e2e2e' : '#ececec', width: 1 },
+      font: `12px ${theme.typography.fontFamily}`,
+      grid: { stroke: theme.palette.divider, width: 1 },
+      ticks: { stroke: theme.palette.divider, width: 1 },
     };
     const { series: lines } = latest.current;
     const options: uPlot.Options = {
@@ -53,16 +55,23 @@ const TimeChart = ({ times, series, format, height = 200, bars, onSelect }: Prop
       height,
       scales: { x: { time: true }, y: { range: (_u, min, max) => [Math.min(0, min), max > 0 ? max * 1.1 : 1] } },
       axes: [
-        axis,
+        { ...axis, values: (_u, splits) => splits.map((s, i) => {
+          const d = new Date(s * 1000);
+          const day = new Intl.DateTimeFormat(lang, { day: 'numeric', month: 'short' }).format(d);
+          const time = new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit', second: splits[1] - splits[0] < 60 ? '2-digit' : undefined, hourCycle: 'h23' }).format(d);
+          const newDay = i === 0 || new Date(splits[i - 1] * 1000).getDate() !== d.getDate();
+          return newDay ? `${time}
+${day}` : time;
+        }) },
         { ...axis, size: 72, values: (_u, splits) => splits.map(v => (v === 0 ? '0' : latest.current.format(v))) },
       ],
       series: [
-        {},
+        { label: t.time, value: (_u: uPlot, v: number | null) => (v === null || v === undefined ? '-' : new Intl.DateTimeFormat(lang, { dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23' }).format(v * 1000)) },
         ...lines.map(s => ({
           label: s.label,
           stroke: s.color,
           fill: bars ? `${s.color}cc` : undefined,
-          width: bars ? 0 : 1.5,
+          width: bars ? 0 : 2,
           spanGaps: false,
           points: { show: false },
           paths: bars ? uPlot.paths.bars!({ size: [0.7, 24], gap: 1 }) : undefined,
@@ -135,12 +144,12 @@ const TimeChart = ({ times, series, format, height = 200, bars, onSelect }: Prop
       sx={{
         width: '100%',
         cursor: onSelect ? 'crosshair' : undefined,
-        '& .u-legend': { fontSize: '0.72rem', color: theme.palette.text.primary, textAlign: 'left', mt: 0.5 },
+        '& .u-legend': { fontFamily: theme.typography.fontFamily, fontSize: '0.8125rem', color: theme.palette.text.primary, textAlign: 'left', mt: 0.5 },
         '& .u-legend th': { fontWeight: 400 },
         '& .u-legend .u-marker': { width: 10, height: 10 },
         // A finger drags across to select and still scrolls the page up and down.
         '& .u-over': { touchAction: onSelect ? 'pan-y' : undefined },
-        '& .u-select': { background: isDark ? 'rgba(144,202,249,0.15)' : 'rgba(25,118,210,0.12)' },
+        '& .u-select': { background: alpha(theme.palette.primary.main, 0.15) },
       }}
     />
   );

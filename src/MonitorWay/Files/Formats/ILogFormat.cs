@@ -72,7 +72,6 @@ internal static class LevelNames
     }
 }
 
-/// <summary>Helpers shared by the formats.</summary>
 internal static class EntryText
 {
     /// <summary>The first line of an entry, without its line break.</summary>

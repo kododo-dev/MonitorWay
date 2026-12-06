@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchAround, fetchEntries, openLiveStream } from '../api/api';
 import type { EntryRow, Query } from '../api/api.model';
+import { appendNew, Cut, isMergedSource, prependNew } from '../utils/rows';
 
 const PAGE_SIZE = 300;
 /**
@@ -8,6 +9,8 @@ const PAGE_SIZE = 300;
  * scrolling back, so the list stays light however far one scrolls through a large file.
  */
 const MAX_ROWS = 20_000;
+/** How long to wait before reading the list again after the connection was lost, as while the app restarts. */
+const RETRY_MS = 5_000;
 
 /** Centre of the view instead of the newest entries: an entry (context), a moment (jump to time) or a position (overview bar). */
 export interface Anchor {
@@ -55,12 +58,17 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
   // before it found a full page tells where it stopped, so a sparse filter keeps making progress.
   const olderCursor = useRef<number | null>(null);
   const newerCursor = useRef<number | null>(null);
+  // Rows dropped from the start of the list while following the newest ones; entries before them are not shown again.
+  const cut = useRef<Cut | null>(null);
+  // The source's version the rows were read from; the live stream resets when the source has another one by then.
+  const sourceVersion = useRef<number | undefined>(undefined);
 
   // What is being shown. Loading state, errors and skipped counts belong to one request; when the source, query or
   // anchor changes they simply stop matching, so nothing has to be reset when a new load starts.
   const requestKey = JSON.stringify([sourceId, query, anchor, reloads]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  // `network`: the request itself failed (the app restarting behind a proxy), not the query; worth trying again.
+  const [failure, setFailure] = useState<{ key: string; message: string; network?: boolean } | null>(null);
   const [gaps, setGaps] = useState<{ key: string; count: number } | null>(null);
   const loading = loadedKey !== requestKey && failure?.key !== requestKey;
   const error = failure?.key === requestKey ? failure.message : null;
@@ -69,6 +77,21 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
   useEffect(() => {
     rowsRef.current = rows;
   }, [rows]);
+
+  /** The newest MAX_ROWS of `next`, remembering where the rows dropped from the start were. */
+  const dropOldest = useCallback(
+    (next: EntryRow[]) => {
+      const dropped = next.slice(0, next.length - MAX_ROWS);
+      const kept = next.slice(next.length - MAX_ROWS);
+      if (sourceId) {
+        cut.current ??= new Cut(isMergedSource(sourceId));
+        cut.current.add(dropped);
+      }
+      olderCursor.current = kept[0].id;
+      return kept;
+    },
+    [sourceId],
+  );
 
   useEffect(() => {
     if (!sourceId) return;
@@ -83,6 +106,7 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
           newerCursor: page.newerCursor,
           anchorId: page.anchorId,
           error: page.error,
+          sourceVersion: page.version,
         }))
       : fetchEntries(sourceId, query, {}, PAGE_SIZE).then(page => ({
           entries: page.entries,
@@ -92,12 +116,15 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
           newerCursor: null,
           anchorId: null,
           error: page.error,
+          sourceVersion: page.version,
         }));
 
     load
       .then(page => {
         if (current !== generation.current) return;
         rowsRef.current = page.entries;
+        cut.current = null;
+        sourceVersion.current = page.sourceVersion;
         olderCursor.current = page.olderCursor;
         newerCursor.current = page.newerCursor;
         setRows(page.entries);
@@ -109,7 +136,7 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
         setVersion(current);
       })
       .catch(e => {
-        if (current === generation.current) setFailure({ key: requestKey, message: String(e) });
+        if (current === generation.current) setFailure({ key: requestKey, message: String(e), network: true });
       });
   }, [sourceId, query, anchor, requestKey]);
 
@@ -119,25 +146,37 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
 
     // Without rows there is no position to continue from; the stream then starts at the current end.
     const after = rowsRef.current.at(-1)?.id;
-    return openLiveStream(sourceId, query, after, {
+    let retry: number | undefined;
+    const close = openLiveStream(sourceId, query, after, sourceVersion.current, {
       onEntries: entries =>
         setRows(prev => {
-          // The browser reconnects the stream from the original position, so drop what is already shown.
-          const last = prev.at(-1)?.id ?? 0;
-          const fresh = entries.filter(e => e.id > last);
-          if (!fresh.length) return prev;
-          const next = prev.concat(fresh);
-          if (next.length <= MAX_ROWS) return next;
+          // The stream resumes from the last event the browser got, but what is shown again must not come back:
+          // entries already shown are dropped, and so are those before the rows dropped from the start.
+          const next = appendNew(prev, entries, cut.current ?? undefined);
+          if (next === prev || next.length <= MAX_ROWS) return next;
           setHasOlder(true);
-          const kept = next.slice(next.length - MAX_ROWS);
-          olderCursor.current = kept[0].id;
-          return kept;
+          return dropOldest(next);
         }),
       onGap: count => setGaps(g => ({ key: requestKey, count: (g?.key === requestKey ? g.count : 0) + count })),
       onReset: () => setReloads(r => r + 1),
-      onError: () => {},
+      // The browser tries again by itself, except after an answer that is not a stream; then the list is read again.
+      onError: closed => {
+        if (closed && retry === undefined) retry = window.setTimeout(() => setReloads(r => r + 1), RETRY_MS);
+      },
     });
-  }, [sourceId, query, anchor, requestKey, live, version, error, hasNewer]);
+    return () => {
+      window.clearTimeout(retry);
+      close();
+    };
+  }, [sourceId, query, anchor, requestKey, live, version, error, hasNewer, dropOldest]);
+
+  // While following live entries, a list that could not be read (the app restarting) is read again after a while.
+  const networkFailure = live && !anchor && failure?.key === requestKey && failure.network === true;
+  useEffect(() => {
+    if (!networkFailure) return;
+    const retry = window.setTimeout(() => setReloads(r => r + 1), RETRY_MS);
+    return () => window.clearTimeout(retry);
+  }, [networkFailure, requestKey]);
 
   const loadOlder = useCallback(() => {
     const before = olderCursor.current ?? rowsRef.current[0]?.id;
@@ -152,8 +191,7 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
         if (current !== generation.current) return;
         olderCursor.current = page.cursor ?? page.entries[0]?.id ?? before;
         setRows(prev => {
-          const firstId = prev[0]?.id ?? Number.MAX_SAFE_INTEGER;
-          const next = page.entries.filter(e => e.id < firstId).concat(prev);
+          const next = prependNew(page.entries, prev);
           if (next.length <= MAX_ROWS) return next;
           const kept = next.slice(0, MAX_ROWS);
           newerCursor.current = kept[kept.length - 1].id;
@@ -182,13 +220,10 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
         if (current !== generation.current) return;
         newerCursor.current = page.cursor ?? page.entries.at(-1)?.id ?? after;
         setRows(prev => {
-          const lastId = prev.at(-1)?.id ?? 0;
-          const next = prev.concat(page.entries.filter(e => e.id > lastId));
+          const next = appendNew(prev, page.entries);
           if (next.length <= MAX_ROWS) return next;
-          const kept = next.slice(next.length - MAX_ROWS);
-          olderCursor.current = kept[0].id;
           setHasOlder(true);
-          return kept;
+          return dropOldest(next);
         });
         setHasNewer(page.hasMore);
       })
@@ -197,7 +232,7 @@ export function useLogs(sourceId: string | null, query: Query, live: boolean, an
         loadingNewerRef.current = false;
         setLoadingNewer(false);
       });
-  }, [sourceId, query, requestKey, hasNewer]);
+  }, [sourceId, query, requestKey, hasNewer, dropOldest]);
 
   return { rows, hasOlder, hasNewer, loading, loadingOlder, loadingNewer, error, skipped, version, anchorId, loadOlder, loadNewer };
 }

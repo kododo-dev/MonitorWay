@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import Box from '@mui/material/Box';
-import { useTheme } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import type { Overview } from '../api/api.model';
 import { levelColor } from '../utils/levels';
 import { formatCount } from '../utils/format';
@@ -61,7 +61,7 @@ const OverviewBar = ({ overview, visible, onSeek }: Props) => {
       sx={{
         width: WIDTH, flexShrink: 0, position: 'relative', cursor: 'pointer', userSelect: 'none',
         borderLeft: `1px solid ${theme.palette.divider}`,
-        background: isDark ? '#181818' : '#f0f0f0',
+        background: theme.palette.action.hover,
       }}
     >
       {overview.buckets.map((bucket, i) => {
@@ -92,7 +92,7 @@ const OverviewBar = ({ overview, visible, onSeek }: Props) => {
           position: 'absolute', left: 0, right: 0,
           top: `${thumbTop * 100}%`, height: `max(4px, ${thumbHeight * 100}%)`,
           border: `2px solid ${theme.palette.primary.main}`, borderRadius: '2px',
-          background: isDark ? 'rgba(144, 202, 249, 0.15)' : 'rgba(25, 118, 210, 0.12)',
+          background: alpha(theme.palette.primary.main, 0.15),
           pointerEvents: 'none',
         }} />
       )}

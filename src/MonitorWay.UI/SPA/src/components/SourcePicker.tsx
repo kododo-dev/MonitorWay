@@ -66,7 +66,7 @@ const SourcePicker = ({ sources, value, onChange }: Props) => {
             setAnchor(e.currentTarget);
           }}
           endIcon={<ArrowDropDownIcon />}
-          sx={{ minWidth: 180, maxWidth: 320, flexShrink: 0, justifyContent: 'space-between', textTransform: 'none', fontSize: '0.8rem', fontWeight: 400, borderColor: theme.palette.divider }}
+          sx={{ minWidth: 160, maxWidth: 320, flexShrink: 0, justifyContent: 'space-between', fontWeight: 400, bgcolor: 'background.paper' }}
         >
           <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 1, overflow: 'hidden' }}>
             <KindIcon kind={value.length > 1 ? 'merged' : single?.kind} />
@@ -91,7 +91,7 @@ const SourcePicker = ({ sources, value, onChange }: Props) => {
             />
           </Box>
           <Box sx={{ overflow: 'auto', py: 0.5 }}>
-            {shown.length === 0 && <Typography sx={{ p: 2, fontSize: '0.8rem', color: 'text.secondary' }}>{t.noSourcesFound}</Typography>}
+            {shown.length === 0 && <Typography sx={{ p: 2, fontSize: '0.875rem', color: 'text.secondary' }}>{t.noSourcesFound}</Typography>}
             {groups.map(({ group, members }) => {
               const ids = members.map(s => s.id);
               const all = ids.every(id => value.includes(id));
@@ -102,7 +102,7 @@ const SourcePicker = ({ sources, value, onChange }: Props) => {
                     <Tooltip title={members.length > 1 ? t.showGroupTogether : ''} placement="right">
                       <Box onClick={() => onChange(toggleGroup(value, ids))} sx={{ ...row, mt: 0.5 }}>
                         <Checkbox size="small" checked={all} indeterminate={some} sx={{ p: 0.5 }} />
-                        <Typography sx={{ flex: 1, fontSize: '0.72rem', fontWeight: 600, color: 'text.secondary', wordBreak: 'break-all' }}>{group}</Typography>
+                        <Typography sx={{ flex: 1, fontSize: '0.8125rem', fontWeight: 600, color: 'text.secondary', wordBreak: 'break-all' }}>{group}</Typography>
                       </Box>
                     </Tooltip>
                   )}
@@ -118,7 +118,7 @@ const SourcePicker = ({ sources, value, onChange }: Props) => {
                         sx={{ p: 0.5 }}
                       />
                       <KindIcon kind={source.kind} />
-                      <Typography title={source.name} sx={{ flex: 1, minWidth: 0, fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <Typography title={source.name} sx={{ flex: 1, minWidth: 0, fontSize: '0.875rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {source.name}
                       </Typography>
                     </Box>
@@ -127,7 +127,7 @@ const SourcePicker = ({ sources, value, onChange }: Props) => {
               );
             })}
           </Box>
-          <Typography sx={{ px: 1.5, py: 0.75, borderTop: `1px solid ${theme.palette.divider}`, fontSize: '0.7rem', color: 'text.secondary' }}>
+          <Typography sx={{ px: 1.5, py: 0.75, borderTop: `1px solid ${theme.palette.divider}`, fontSize: '0.8125rem', color: 'text.secondary' }}>
             {t.sourcesHint}
           </Typography>
         </Box>

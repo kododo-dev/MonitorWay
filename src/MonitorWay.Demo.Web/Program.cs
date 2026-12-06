@@ -30,7 +30,6 @@ builder.AddMonitorWay(x =>
 // The demo is public; a real application should call RequireAuthorization() on UseMonitorWay() instead.
 builder.Services.AddWayShell(o => o.AllowAnonymous = true);
 
-// MonitorWay is one more exporter of the OpenTelemetry SDK.
 builder.Services.AddOpenTelemetry()
     .ConfigureResource(r => r.AddService("shop"))
     .WithTracing(t => t.AddSource(Shop.SourceName).AddAspNetCoreInstrumentation().AddMonitorWay())
@@ -58,7 +57,6 @@ app.UsePathBase(pathBase);
 
 app.MapGet("/", () => Results.Redirect($"{pathBase}/monitor/"));
 
-// The shop the simulator sends its customers to.
 app.MapPost("/shop/orders", async (string customer, Shop shop, CancellationToken cancellationToken) =>
     Results.StatusCode(await shop.PlaceOrderAsync(customer, cancellationToken)));
 app.MapGet("/shop/products/{slug}", async (string slug, Shop shop, CancellationToken cancellationToken) =>

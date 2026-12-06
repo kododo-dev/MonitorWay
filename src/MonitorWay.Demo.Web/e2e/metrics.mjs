@@ -36,7 +36,7 @@ async function drag(page, chart) {
   const { context, page, errors } = await open();
   await page.goto(`${base}/monitor/`);
   record('opens on the overview', await visible(page.getByRole('heading', { name: 'Overview' })) && page.url().endsWith('#/overview'), page.url());
-  record('overview first in the menu', (await page.getByTestId('way-menu').getByRole('button').first().innerText()).includes('Overview'));
+  record('overview first in the menu', (await page.getByTestId('way-menu').getByRole('link').first().innerText()).includes('Overview'));
   record('five tiles', await visible(page.getByTestId('tile')) && (await page.getByTestId('tile').count()) === 5);
   const requests = page.getByTestId('tile').first();
   const tile = (await requests.innerText()).replace(/\s+/g, ' ');
@@ -52,7 +52,7 @@ async function drag(page, chart) {
 
   // A route leads to its traces in the range.
   await route.first().click();
-  const search = page.getByPlaceholder('Search spans, services, attributes…');
+  const search = page.getByPlaceholder('Search spans, services, attributes');
   record('route: its traces', await visible(page.getByTestId('trace-row'), 15000) && (await search.inputValue()) === 'service:shop http.route:/shop/orders', await search.inputValue());
   const names = await page.getByTestId('trace-row').allInnerTexts();
   record('route: only that route', names.length > 0 && names.every((n) => n.includes('POST /shop/orders')), `${names.length} traces`);
@@ -78,7 +78,7 @@ async function drag(page, chart) {
   await page.getByTestId('way-menu').getByText('Metrics').click();
   const items = page.getByTestId('metric-item');
   record('metrics: instruments', await visible(items) && (await items.count()) > 10, `${await items.count()} instruments`);
-  await page.getByPlaceholder('Find an instrument…').fill('request.duration');
+  await page.getByPlaceholder('Find a metric').fill('request.duration');
   const duration = items.filter({ hasText: 'http.server.request.duration' });
   record('metrics: search', (await items.count()) === 1 && await visible(duration), `${await items.count()}`);
   await duration.click();
@@ -94,7 +94,7 @@ async function drag(page, chart) {
   record('group by route', groups.some((g) => g.includes('/shop/orders')) && decodeURIComponent(page.url()).includes('g=http.route'), groups.join(' | ').replace(/\t/g, ' '));
   if (shots) await page.screenshot({ path: `${shots}/13-metrics.png` });
 
-  await page.getByPlaceholder('Find an instrument…').fill('shop.orders');
+  await page.getByPlaceholder('Find a metric').fill('shop.orders');
   await items.filter({ hasText: 'shop.orders' }).first().click();
   await page.getByTestId('group-select').click();
   await page.getByRole('option', { name: /^result/ }).click();

@@ -169,7 +169,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=https://shop.example/monitor/otlp
 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 ```
 
-Protobuf and JSON are accepted, optionally gzip-compressed. What arrives goes to the same memory as the application's own telemetry, within the same limits: a trace that passes through the application and other services is shown whole, exceptions become error groups, and the running totals most exporters send (cumulative temporality) are kept as increases. Services are told apart by `service.name`; with more than one, each view has a service filter (`service:warehouse` in a search). Outside the Development environment the receiver answers `403` until you decide who may send, as the UI does.
+Protobuf and JSON are accepted, optionally gzip-compressed. What arrives goes to the same memory as the application's own telemetry, within the same limits: a trace that passes through the application and other services is shown whole, exceptions become error groups, and the running totals most exporters send (cumulative temporality) are kept as increases. A metric data point without a time, with a time ahead of the receiver or more than an hour old (a sender with a skewed clock) is kept at the time it was received. Services are told apart by `service.name`; with more than one, each view has a service filter (`service:warehouse` in a search). Outside the Development environment the receiver answers `403` until you decide who may send, as the UI does.
 
 ## Log files
 
@@ -211,7 +211,7 @@ The UI runs in [Way.Shell](https://github.com/kododo-dev/WayShell), the shell sh
 
 | | |
 |---|---|
-| Overview | The first page: requests, server errors and the p50, p95 and p99 durations of the HTTP endpoints in a range (15 minutes to 7 days), as charts and per route, with the latest errors. A route opens its traces; dragging across a chart opens the traces of that time. Made of the `http.server.request.duration` metric of ASP.NET Core. |
+| Overview | The first page: requests, server errors and the p50, p95 and p99 durations of the HTTP endpoints in a range (15 minutes to 7 days), as charts and per route, with the latest errors. A route opens its traces, the server errors open the traces with a 5xx status, and dragging across a chart opens the traces of that time; the latest errors follow the range. Made of the `http.server.request.duration` metric of ASP.NET Core. |
 | Levels | Chips with counts and retention. With all levels shown, a click narrows to one level; then clicks add and remove levels. |
 | Search | `timeout payment` all words, `"order 1008"` phrase, `-health` exclude, `category:Payments`, `exception:Timeout`, `has:exception`, `OrderId:1008` or `CustomerId:c-6*` property, `trace:9f58...` one request; `.*` switches to a regular expression |
 | Time | Last 15 min to 7 days, a custom range, or jump to a moment without hiding other entries |
@@ -223,7 +223,7 @@ The UI runs in [Way.Shell](https://github.com/kododo-dev/WayShell), the shell sh
 | A trace | The spans as a waterfall that can be folded, with exceptions marked on their span. A span shows its attributes, events (exceptions with the stack trace) and links; below are the logs of the trace, or of the selected span. "Show in logs" opens the logs with `trace:<id>`, and "Open trace" in a log entry leads back. |
 | Errors | The latest or the most frequent first, with the operation, services, count and a trend of the last 24 hours. Search: `type:Timeout`, `service:shop`, `endpoint:POST*`, `trace:<id>`, plus words in the type, message and stack trace. |
 | An error | The trend of the last 7 days, the frames it is recognized by, the stack trace with the application's frames marked, and the latest occurrences with their trace and logs. "Open error" leads here from a log entry or a span's exception. |
-| Metrics | The instruments by meter, searchable. A chart of the chosen one: a statistic (sum or rate, average, last, minimum or maximum, percentiles), grouped by one of its attributes, in a range; drag across it to zoom in. Each view can be sent as a link. |
+| Metrics | The instruments by meter, searchable, each with a small chart of its last hour. A chart of the chosen one: a statistic (sum or rate, average, last, minimum or maximum, percentiles), grouped by one of its attributes, in a range; drag across it to zoom in. Each view can be sent as a link. |
 
 ## AI agents (MCP)
 
@@ -259,7 +259,7 @@ dotnet run --project src/MonitorWay.Demo.Web -f net10.0
 
 Open `http://localhost:5080/monitor/`; an MCP client can connect to `http://localhost:5080/monitor/mcp`. The demo simulates a shop whose customers call it over HTTP, with a warehouse as a second service that sends its telemetry over OTLP: it records traces (cache, database, stock, coupons and a payment provider that is sometimes slow or fails, with their exceptions), metrics (ASP.NET Core, the runtime and the shop's own) and logs through OpenTelemetry, writes CLEF and text log files, and generates a week of history (`Demo:HistoryMegabytes`, `Demo:TextHistoryMegabytes`).
 
-The SPA is embedded into `Kododo.MonitorWay.UI`, so build it before `dotnet build`. During UI development `npm run dev` runs the module in Way.Shell's dev host and sends the API to a running demo; `npm run lint` and `npm test` check the frontend. Browser scenarios: `node src/MonitorWay.Demo.Web/e2e/check.mjs http://localhost:5080` for the logs, `traces.mjs` for the traces, `errors.mjs` for the errors, `metrics.mjs` for the overview and the metrics and `services.mjs` for the second service.
+The SPA is embedded into `Kododo.MonitorWay.UI`, so build it before `dotnet build`. To build against the Reiho or Way.Shell sources checked out next to this repository, add `-p:UseLocalReiho=true` or `-p:UseLocalWayShell=true`. During UI development `npm run dev` runs the module in Way.Shell's dev host and sends the API to a running demo; `npm run lint` and `npm test` check the frontend. Browser scenarios: `node src/MonitorWay.Demo.Web/e2e/check.mjs http://localhost:5080` for the logs, `traces.mjs` for the traces, `errors.mjs` for the errors, `metrics.mjs` for the overview and the metrics and `services.mjs` for the second service.
 
 ## Benchmarks
 

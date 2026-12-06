@@ -46,7 +46,7 @@ internal sealed class GetErrorHandler(MemoryErrorStore store) : IRequestHandler<
 {
     public Task<ErrorDetail?> HandleAsync(GetError request, CancellationToken cancellationToken)
     {
-        var view = store.Find(request.Fingerprint.Trim().ToLowerInvariant());
+        var view = request.Fingerprint is { } fingerprint ? store.Find(fingerprint.Trim().ToLowerInvariant()) : null;
         return Task.FromResult(view is null ? null : ErrorDetail.From(view));
     }
 }

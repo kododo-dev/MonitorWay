@@ -36,7 +36,7 @@ const lastId = async (page) => Number(await rows(page).last().getAttribute('data
   await page.waitForTimeout(3000);
   record('live: new entries appear', (await lastId(page)) > before, `${before} -> ${await lastId(page)}`);
 
-  // The module's theme applies right after its first render; wait for it rather than read the style at once.
+  // The styles apply after the first render; wait for them rather than read the style at once.
   const monospace = await page.waitForFunction(() => {
     const row = document.querySelector('[data-testid="log-row"]');
     return row && /IBM Plex Mono|Fira Code|monospace/.test(getComputedStyle(row).fontFamily);
@@ -50,7 +50,7 @@ const lastId = async (page) => Number(await rows(page).last().getAttribute('data
   const trace = page.getByRole('button', { name: 'Same request' }).first();
   if (await visible(trace, 3000)) {
     await trace.click();
-    const search = page.getByPlaceholder('Search messages, categories, exceptions, properties…');
+    const search = page.getByPlaceholder('Search messages, categories, exceptions, properties');
     await page.waitForTimeout(800);
     record('same request: trace filter', /^trace:[0-9a-f]{32}$/.test(await search.inputValue()), await search.inputValue());
   } else {
@@ -58,14 +58,14 @@ const lastId = async (page) => Number(await rows(page).last().getAttribute('data
   }
 
   // Search, remembered in the address of the route.
-  const search = page.getByPlaceholder('Search messages, categories, exceptions, properties…');
+  const search = page.getByPlaceholder('Search messages, categories, exceptions, properties');
   await search.fill('placed');
   await page.waitForTimeout(1200);
   const texts = await rows(page).allTextContents();
   record('search narrows the list', texts.length > 0 && texts.every((t) => t.includes('placed')), String(texts.length));
   record('search in the address', /#\/logs\?.*q=placed/.test(page.url()), page.url());
   await page.reload();
-  record('search survives a reload', (await page.getByPlaceholder('Search messages, categories, exceptions, properties…').inputValue()) === 'placed');
+  record('search survives a reload', (await page.getByPlaceholder('Search messages, categories, exceptions, properties').inputValue()) === 'placed');
 
   // A file source of the same logs.
   await page.goto(`${base}/monitor/#/logs`);

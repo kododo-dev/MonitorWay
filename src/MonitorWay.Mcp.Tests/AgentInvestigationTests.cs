@@ -38,7 +38,6 @@ public sealed class AgentInvestigationTests
         Collect(app);
         await using var client = await ConnectAsync(app);
 
-        // The overview: which route fails.
         var overview = Json(await client.CallToolAsync("monitorway_get_service_overview"));
         var route = overview.GetProperty("routes").EnumerateArray().Single(r => r.GetProperty("route").GetString() == "/mcp-tests/pay");
         Assert.Equal(3, route.GetProperty("errors").GetInt64());
@@ -62,12 +61,10 @@ public sealed class AgentInvestigationTests
         Assert.True(occurrence.GetProperty("fromLog").GetBoolean());
         var traceId = occurrence.GetProperty("traceId").GetString();
 
-        // Its trace: the failed call within the request.
         var trace = Json(await client.CallToolAsync("monitorway_get_trace", new Dictionary<string, object?> { ["traceId"] = traceId }));
         var call = trace.GetProperty("spans").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "POST payments");
         Assert.Equal("Error", call.GetProperty("status").GetString());
 
-        // The logs of that request.
         var logs = Json(await client.CallToolAsync("monitorway_get_entries", new Dictionary<string, object?>
         {
             ["sourceId"] = "memory",
@@ -75,7 +72,6 @@ public sealed class AgentInvestigationTests
         })).GetProperty("entries");
         Assert.Contains(logs.EnumerateArray(), e => e.GetProperty("message").GetString() == "Payment for order 7 failed");
 
-        // The failed traces are found by a search too.
         var failed = Json(await client.CallToolAsync("monitorway_get_traces", new Dictionary<string, object?>
         {
             ["count"] = 10,

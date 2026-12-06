@@ -298,6 +298,59 @@ public class FileLogSourceTests
         Assert.NotNull(source.Error);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BinaryFile_ThatBecomesALog_IsReadAgain(bool sameLength)
+    {
+        using var file = new ClefFile("app.log");
+        var line = ClefFile.Line(0) + "\n";
+        File.WriteAllBytes(file.Path, sameLength ? new byte[line.Length] : [0x50, 0x4B, 0x03, 0x04, 0x00, 0x00, 0x0A, 0x0A]);
+        var source = Source(file, indexed: false);
+        Assert.Empty(source.ReadBefore(null, 10, All, CancellationToken.None).Entries);
+        Assert.NotNull(source.Error);
+
+        // Replaced by a log, of another length or of the same one.
+        File.WriteAllText(file.Path, line);
+
+        Assert.Single(source.ReadBefore(null, 10, All, CancellationToken.None).Entries);
+        Assert.Null(source.Error);
+        source.UpdateIndex(CancellationToken.None);
+        Assert.Equal(1, source.GetStats().LevelCounts[(int)LogLevel.Information]);
+    }
+
+    [Fact]
+    public void BinaryFile_ThatGrows_IsDetectedAgainOnlyWhenItsStartChangesOrItPassesTheSample()
+    {
+        using var file = new ClefFile("app.log");
+        byte[] binary = [0x50, 0x4B, 0x03, 0x04, 0x00, 0x00, 0x0A, 0x0A];
+        File.WriteAllBytes(file.Path, binary);
+        var source = Source(file, indexed: false);
+        source.ReadBefore(null, 10, All, CancellationToken.None);
+        var error = source.Error;
+        Assert.NotNull(error);
+        Assert.Equal(1, source.Detections);
+
+        // Written to as it runs: the same start, a little longer each time.
+        for (var i = 0; i < 5; i++)
+        {
+            using (var stream = new FileStream(file.Path, FileMode.Append))
+                stream.Write(new byte[100]);
+            source.UpdateIndex(CancellationToken.None);
+            Assert.Equal(error, source.Error);
+        }
+        Assert.Equal(1, source.Detections);
+
+        // Past the sample: looked at again, and still not a log.
+        using (var stream = new FileStream(file.Path, FileMode.Append))
+            stream.Write(new byte[64 * 1024]);
+        source.UpdateIndex(CancellationToken.None);
+        Assert.Equal(2, source.Detections);
+        Assert.NotNull(source.Error);
+        source.UpdateIndex(CancellationToken.None);
+        Assert.Equal(2, source.Detections);
+    }
+
     [Fact]
     public void Index_CountsLevels()
     {

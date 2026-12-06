@@ -52,6 +52,12 @@ internal sealed class MemoryLogBuffer : IDisposable
 
     public long MaxTotalBytes { get; }
 
+    /// <summary>
+    /// Tells this buffer from one created before it, such as the buffer of the application before a restart, whose ids
+    /// start again from 1. Random and below 2^53, so a browser reads it as an exact number.
+    /// </summary>
+    public long Instance { get; } = Random.Shared.NextInt64(1, 1L << 53);
+
     /// <summary>Pools ordered by their lowest level, which is also the order of eviction under the global limit.</summary>
     public IReadOnlyList<RetentionPool> Pools => _pools;
 
@@ -71,28 +77,31 @@ internal sealed class MemoryLogBuffer : IDisposable
             return null;
 
         var pool = _poolByLevel[(int)pending.Level];
-        var now = _time.GetUtcNow();
         LogEntry entry;
 
         lock (_lock)
         {
+            // Read under the lock, so the times of receipt follow the ids.
+            var now = _time.GetUtcNow();
             entry = new LogEntry(
                 ++_lastId, pending.Timestamp, pending.Level, pending.Category, pending.Message,
                 pending.MessageTemplate, pending.Exception, pending.Properties, pending.TraceId, pending.SpanId,
                 pending.ExceptionType, pending.ServiceName);
 
-            pool.Append(entry, pending.Size);
+            pool.Append(entry, pending.Size, now);
             _totalBytes += pending.Size;
 
-            while (pool.IsOverLimit || pool.Count > 0 && pool.IsExpired(pool.Oldest, now))
+            while (pool.IsOverLimit || pool.IsOldestExpired(now))
                 _totalBytes -= pool.RemoveOldest();
 
             while (_totalBytes > MaxTotalBytes && Array.Find(_pools, p => p.Count > 0) is { } victim)
                 _totalBytes -= victim.RemoveOldest();
-        }
 
-        foreach (var subscription in Volatile.Read(ref _subscribers))
-            subscription.Publish(entry);
+            // Under the lock, so subscribers get the entries in the order of their ids: the live stream skips an id lower
+            // than one it has sent. Publishing never waits; a subscriber that is full loses the entry.
+            foreach (var subscription in Volatile.Read(ref _subscribers))
+                subscription.Publish(entry);
+        }
 
         return entry;
     }
@@ -104,7 +113,7 @@ internal sealed class MemoryLogBuffer : IDisposable
         {
             foreach (var pool in _pools)
             {
-                while (pool.Count > 0 && pool.IsExpired(pool.Oldest, now))
+                while (pool.IsOldestExpired(now))
                     _totalBytes -= pool.RemoveOldest();
             }
         }
@@ -146,7 +155,7 @@ internal sealed class MemoryLogBuffer : IDisposable
         {
             foreach (var pool in _pools)
             {
-                if (pool.Find(id) is { } entry && !pool.IsExpired(entry, now))
+                if (pool.Find(id, now) is { } entry)
                     return entry;
             }
         }
@@ -182,9 +191,9 @@ internal sealed class MemoryLogBuffer : IDisposable
         {
             foreach (var pool in _pools)
             {
-                pool.ForEach(entry =>
+                pool.ForEach(now, entry =>
                 {
-                    if (entry.Category is { } category && !pool.IsExpired(entry, now))
+                    if (entry.Category is { } category)
                         counts[category] = counts.GetValueOrDefault(category) + 1;
                 });
             }
@@ -206,10 +215,8 @@ internal sealed class MemoryLogBuffer : IDisposable
             var width = Math.Max(1.0, (double)(end - start) / buckets);
             foreach (var pool in _pools)
             {
-                pool.ForEach(entry =>
+                pool.ForEach(now, entry =>
                 {
-                    if (pool.IsExpired(entry, now))
-                        return;
                     var bucket = Math.Min(buckets - 1, (int)((entry.Id - start) / width));
                     result[bucket] = result[bucket].Add(entry.Level, 1);
                 });
@@ -332,13 +339,11 @@ internal sealed class MemoryLogBuffer : IDisposable
 
         public LogEntry? Peek()
         {
-            if (_index == _batch.Count)
+            while (_index == _batch.Count)
             {
                 if (_exhausted)
                     return null;
                 Fill();
-                if (_batch.Count == 0)
-                    return null;
             }
             return _batch[_index];
         }
@@ -350,17 +355,14 @@ internal sealed class MemoryLogBuffer : IDisposable
             _batch.Clear();
             _index = 0;
             var now = buffer._time.GetUtcNow();
+            bool more;
             lock (buffer._lock)
             {
-                if (backward)
-                    pool.CopyBefore(_position, ReadBatchSize, now, _batch);
-                else
-                    pool.CopyAfter(_position, ReadBatchSize, now, _batch);
+                more = backward
+                    ? pool.CopyBefore(_position, ReadBatchSize, now, _batch, out _position)
+                    : pool.CopyAfter(_position, ReadBatchSize, now, _batch, out _position);
             }
-            if (_batch.Count < ReadBatchSize)
-                _exhausted = true;
-            if (_batch.Count > 0)
-                _position = _batch[^1].Id;
+            _exhausted = !more;
         }
     }
 

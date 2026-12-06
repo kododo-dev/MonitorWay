@@ -18,12 +18,11 @@ interface Props {
   compact: boolean;
 }
 
-const ROW_HEIGHT = 26;
+const ROW_HEIGHT = 32;
 
 /** The spans of a trace on a shared time axis, as a tree that can be folded. */
 const Waterfall = ({ trace, selectedSpanId, onSelect, logCounts, compact }: Props) => {
   const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const rows = useMemo(() => waterfall(trace.spans), [trace.spans]);
@@ -42,12 +41,12 @@ const Waterfall = ({ trace, selectedSpanId, onSelect, logCounts, compact }: Prop
   const percent = (ms: number) => `${Math.min(100, Math.max(0, (ms / total) * 100))}%`;
 
   return (
-    <Box sx={{ fontSize: '0.78rem' }} data-testid="waterfall">
-      <Box sx={{ display: 'flex', height: 22, borderBottom: `1px solid ${border}`, color: theme.palette.text.secondary, fontSize: '0.68rem' }}>
+    <Box sx={{ fontSize: '0.8125rem', minWidth: compact ? 0 : 560 }} data-testid="waterfall">
+      <Box sx={{ display: 'flex', height: 32, alignItems: 'center', borderBottom: `1px solid ${border}`, color: theme.palette.text.secondary, fontSize: '0.8125rem' }}>
         <Box sx={{ width: nameWidth, flexShrink: 0 }} />
         <Box sx={{ flex: 1, position: 'relative', mr: 7 }}>
           {ticks.map(tick => (
-            <Box key={tick} sx={{ position: 'absolute', left: percent(tick), top: 4, transform: tick === 0 ? 'none' : 'translateX(-50%)', whiteSpace: 'nowrap' }}>
+            <Box key={tick} sx={{ position: 'absolute', left: percent(tick), top: -9, transform: tick === 0 ? 'none' : 'translateX(-50%)', whiteSpace: 'nowrap' }}>
               {tick === 0 ? '0' : formatMs(tick)}
             </Box>
           ))}
@@ -57,17 +56,21 @@ const Waterfall = ({ trace, selectedSpanId, onSelect, logCounts, compact }: Prop
       {shown.map(({ span, depth, descendants }) => {
         const selected = span.spanId === selectedSpanId;
         const failed = span.status === 'Error';
-        const color = failed ? theme.palette.error.main : serviceColor(span.service);
+        const color = failed ? theme.palette.error.main : serviceColor(span.service, theme.palette.mode);
         const logs = logCounts.get(span.spanId) ?? 0;
         return (
           <Box
             key={span.spanId}
             data-testid="span-row"
             data-span-id={span.spanId}
+            role="button"
+            tabIndex={0}
+            aria-pressed={selected}
             onClick={() => onSelect(span.spanId)}
+            onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) onSelect(span.spanId); }}
             sx={{
               display: 'flex', alignItems: 'center', height: ROW_HEIGHT, cursor: 'pointer',
-              borderBottom: `1px solid ${isDark ? '#2c2c2c' : '#eee'}`,
+              borderBottom: `1px solid ${theme.palette.divider}`,
               background: selected ? theme.palette.action.selected : undefined,
               '&:hover': { background: selected ? theme.palette.action.selected : theme.palette.action.hover },
             }}
@@ -75,7 +78,7 @@ const Waterfall = ({ trace, selectedSpanId, onSelect, logCounts, compact }: Prop
             <Box sx={{ width: nameWidth, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, pl: 0.5 + depth * 1.5, pr: 1, minWidth: 0 }}>
               {descendants > 0 ? (
                 <Tooltip title={collapsed.has(span.spanId) ? t.expand : t.collapse}>
-                  <IconButton size="small" sx={{ p: 0.1 }} onClick={e => { e.stopPropagation(); toggle(span.spanId); }}>
+                  <IconButton size="small" aria-label={`${collapsed.has(span.spanId) ? t.expand : t.collapse}: ${span.name}`} aria-expanded={!collapsed.has(span.spanId)} sx={{ p: 0.1 }} onClick={e => { e.stopPropagation(); toggle(span.spanId); }}>
                     {collapsed.has(span.spanId) ? <ChevronRightIcon sx={{ fontSize: 16 }} /> : <ExpandMoreIcon sx={{ fontSize: 16 }} />}
                   </IconButton>
                 </Tooltip>
@@ -85,20 +88,20 @@ const Waterfall = ({ trace, selectedSpanId, onSelect, logCounts, compact }: Prop
                 {span.name}
               </Box>
               {collapsed.has(span.spanId) && (
-                <Box sx={{ fontSize: '0.68rem', color: theme.palette.text.secondary, flexShrink: 0 }}>+{descendants}</Box>
+                <Box sx={{ fontSize: '0.8125rem', color: theme.palette.text.secondary, flexShrink: 0 }}>+{descendants}</Box>
               )}
               {logs > 0 && (
-                <Box sx={{ ml: 'auto', flexShrink: 0, fontSize: '0.65rem', px: 0.5, borderRadius: 0.75, background: isDark ? '#333' : '#eee', color: theme.palette.text.secondary }}>
+                <Box sx={{ ml: 'auto', flexShrink: 0, fontSize: '0.8125rem', px: 0.5, borderRadius: 0.75, background: theme.palette.action.hover, color: theme.palette.text.secondary }}>
                   {logs}
                 </Box>
               )}
             </Box>
             <Box sx={{ flex: 1, position: 'relative', height: '100%', mr: 7 }}>
               {ticks.map(tick => (
-                <Box key={tick} sx={{ position: 'absolute', left: percent(tick), top: 0, bottom: 0, borderLeft: `1px dashed ${isDark ? '#333' : '#e6e6e6'}` }} />
+                <Box key={tick} sx={{ position: 'absolute', left: percent(tick), top: 0, bottom: 0, borderLeft: `1px dashed ${theme.palette.divider}` }} />
               ))}
               <Box sx={{
-                position: 'absolute', top: 7, height: ROW_HEIGHT - 14, borderRadius: 0.5, background: color,
+                position: 'absolute', top: 10, height: ROW_HEIGHT - 20, borderRadius: 0.5, background: color,
                 opacity: selected ? 1 : 0.8,
                 left: percent(span.offsetMs),
                 width: `max(2px, ${percent(span.durationMs)})`,
@@ -106,7 +109,7 @@ const Waterfall = ({ trace, selectedSpanId, onSelect, logCounts, compact }: Prop
               {span.events.map((e, i) => (
                 <Tooltip key={i} title={`${e.name} · ${formatMs(e.offsetMs - span.offsetMs)}`}>
                   <Box sx={{
-                    position: 'absolute', top: 9, width: 8, height: 8, ml: '-4px', transform: 'rotate(45deg)',
+                    position: 'absolute', top: 12, width: 8, height: 8, ml: '-4px', transform: 'rotate(45deg)',
                     left: percent(e.offsetMs),
                     background: e.name === 'exception' ? theme.palette.error.main : theme.palette.background.paper,
                     border: `1px solid ${e.name === 'exception' ? theme.palette.error.dark : theme.palette.text.secondary}`,
@@ -114,7 +117,7 @@ const Waterfall = ({ trace, selectedSpanId, onSelect, logCounts, compact }: Prop
                 </Tooltip>
               ))}
               <Box sx={{
-                position: 'absolute', top: 5, whiteSpace: 'nowrap', fontSize: '0.68rem', color: theme.palette.text.secondary,
+                position: 'absolute', top: 6, whiteSpace: 'nowrap', fontSize: '0.8125rem', color: theme.palette.text.secondary,
                 left: `calc(${percent(span.offsetMs + span.durationMs)} + 4px)`,
               }}>
                 {formatMs(span.durationMs)}

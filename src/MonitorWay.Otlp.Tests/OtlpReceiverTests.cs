@@ -251,6 +251,182 @@ public sealed class OtlpReceiverTests
     }
 
     [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-30, -30)]
+    [InlineData(-59 * 60, -59 * 60)]
+    [InlineData(-2 * 60 * 60, 0)]
+    [InlineData(10 * 60, 0)]
+    public void MetricPointTimes_OutsideTheFinestResolution_TakeTheTimeOfReceipt(int offsetSeconds, int expectedOffsetSeconds)
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+        var nanos = (ulong)now.AddSeconds(offsetSeconds).ToUnixTimeMilliseconds() * 1_000_000;
+
+        Assert.Equal(now.AddSeconds(expectedOffsetSeconds), OtlpIngest.PointTime(nanos, now));
+        Assert.Equal(now, OtlpIngest.PointTime(0, now));
+    }
+
+    [Theory]
+    [InlineData(-3594, -3594)]
+    [InlineData(-3599, 0)]
+    public void MetricPointTimes_AnHourOfPeriodsBack_TakeTheTimeOfReceipt(int offsetSeconds, int expectedOffsetSeconds)
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 12, 0, 5, TimeSpan.Zero);
+        var nanos = (ulong)now.AddSeconds(offsetSeconds).ToUnixTimeMilliseconds() * 1_000_000;
+
+        Assert.Equal(now.AddSeconds(expectedOffsetSeconds), OtlpIngest.PointTime(nanos, now));
+    }
+
+    [Fact]
+    public async Task GaugePoints_WithoutATimeOrFromASkewedClock_ShowInTheLastHour()
+    {
+        await using var app = await StartAsync();
+        var name = $"skewed.{Guid.NewGuid():N}";
+        var hoursAgo = (ulong)DateTimeOffset.UtcNow.AddHours(-3).ToUnixTimeMilliseconds() * 1_000_000;
+        var gauge = new OpenTelemetry.Proto.Metrics.V1.Gauge();
+        gauge.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint { AsDouble = 4 });
+        gauge.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint { AsDouble = 6, TimeUnixNano = hoursAgo });
+        var scope = new OpenTelemetry.Proto.Metrics.V1.ScopeMetrics();
+        scope.Metrics.Add(new OpenTelemetry.Proto.Metrics.V1.Metric { Name = name, Gauge = gauge });
+        var resource = new OpenTelemetry.Proto.Metrics.V1.ResourceMetrics();
+        resource.ScopeMetrics.Add(scope);
+        var message = new OpenTelemetry.Proto.Collector.Metrics.V1.ExportMetricsServiceRequest();
+        message.ResourceMetrics.Add(resource);
+        var content = new ByteArrayContent(Google.Protobuf.MessageExtensions.ToByteArray(message));
+        content.Headers.ContentType = new("application/x-protobuf");
+
+        var response = await app.GetTestClient().PostAsync("/monitor/otlp/v1/metrics", content);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var instrument = Assert.Single(await PostAsync<InstrumentDto[]>(app, "GetMetrics", new { }), m => m.Name == name);
+        var max = await PostAsync<SeriesPageDto>(app, "GetMetricSeries", new { key = instrument.Key, stat = "max" });
+        Assert.Equal(6, Assert.Single(max.Series).Total);
+    }
+
+    [Fact]
+    public async Task RunningTotalsOfReplicas_BecomeTheIncreasesOfEach()
+    {
+        await using var app = await StartAsync();
+        var name = $"replicated.{Guid.NewGuid():N}";
+
+        // Two replicas of one service send the same series, each with its own running total.
+        foreach (var (instance, total) in new[] { ("api-1", 100d), ("api-2", 1000d), ("api-1", 110d), ("api-2", 1003d), ("api-1", 111d) })
+        {
+            var sum = new OpenTelemetry.Proto.Metrics.V1.Sum
+            {
+                IsMonotonic = true,
+                AggregationTemporality = OpenTelemetry.Proto.Metrics.V1.AggregationTemporality.Cumulative,
+            };
+            sum.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint { AsDouble = total });
+            var response = await PostMetricAsync(app, new OpenTelemetry.Proto.Metrics.V1.Metric { Name = name, Sum = sum }, ("service.name", "api"), ("service.instance.id", instance));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        var instrument = Assert.Single(await PostAsync<InstrumentDto[]>(app, "GetMetrics", new { }), m => m.Name == name);
+        var increase = await PostAsync<SeriesPageDto>(app, "GetMetricSeries", new { key = instrument.Key, stat = "sum" });
+        Assert.Equal(10 + 3 + 1, Assert.Single(increase.Series).Total);
+    }
+
+    [Fact]
+    public async Task RunningTotalsOfReplicasWithoutAnInstanceId_AreToldApartByHostAndProcess()
+    {
+        await using var app = await StartAsync();
+        var name = $"hosts.{Guid.NewGuid():N}";
+
+        foreach (var (host, total) in new[] { ("node-1", 100d), ("node-2", 1000d), ("node-1", 110d), ("node-2", 1003d), ("node-1", 111d) })
+        {
+            var sum = new OpenTelemetry.Proto.Metrics.V1.Sum
+            {
+                IsMonotonic = true,
+                AggregationTemporality = OpenTelemetry.Proto.Metrics.V1.AggregationTemporality.Cumulative,
+            };
+            sum.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint { AsDouble = total });
+            var response = await PostMetricAsync(app, new OpenTelemetry.Proto.Metrics.V1.Metric { Name = name, Sum = sum },
+                ("service.name", "api"), ("host.name", host), ("process.pid", "1"));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        var instrument = Assert.Single(await PostAsync<InstrumentDto[]>(app, "GetMetrics", new { }), m => m.Name == name);
+        var increase = await PostAsync<SeriesPageDto>(app, "GetMetricSeries", new { key = instrument.Key, stat = "sum" });
+        Assert.Equal(10 + 3 + 1, Assert.Single(increase.Series).Total);
+    }
+
+    [Fact]
+    public async Task LateRunningTotal_OlderThanTheFinestResolution_IsNotCounted()
+    {
+        await using var app = await StartAsync();
+        var name = $"late.{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        static ulong Nanos(DateTimeOffset time) => (ulong)time.ToUnixTimeMilliseconds() * 1_000_000;
+
+        // The late point is kept in the current period, but by its own time it comes before the others: taken as the
+        // newest, its lower total would look like a reset and count all of it again.
+        foreach (var (time, total) in new[] { (now.AddSeconds(-10), 100d), (now.AddSeconds(-5), 150d), (now.AddHours(-2), 100d) })
+        {
+            var sum = new OpenTelemetry.Proto.Metrics.V1.Sum
+            {
+                IsMonotonic = true,
+                AggregationTemporality = OpenTelemetry.Proto.Metrics.V1.AggregationTemporality.Cumulative,
+            };
+            sum.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint
+            {
+                AsDouble = total,
+                TimeUnixNano = Nanos(time),
+                StartTimeUnixNano = Nanos(now.AddHours(-3)),
+            });
+            var response = await PostMetricAsync(app, new OpenTelemetry.Proto.Metrics.V1.Metric { Name = name, Sum = sum }, ("service.name", "api"));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        var instrument = Assert.Single(await PostAsync<InstrumentDto[]>(app, "GetMetrics", new { }), m => m.Name == name);
+        var increase = await PostAsync<SeriesPageDto>(app, "GetMetricSeries", new { key = instrument.Key, stat = "sum" });
+        Assert.Equal(50, Assert.Single(increase.Series).Total);
+    }
+
+    [Fact]
+    public async Task GaugePoints_ThatAreNotNumbers_AreLeftOut()
+    {
+        await using var app = await StartAsync();
+        var name = $"broken.{Guid.NewGuid():N}";
+        var gauge = new OpenTelemetry.Proto.Metrics.V1.Gauge();
+        gauge.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint { AsDouble = double.NaN });
+        gauge.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint { AsDouble = double.PositiveInfinity });
+        gauge.DataPoints.Add(new OpenTelemetry.Proto.Metrics.V1.NumberDataPoint { AsDouble = 3 });
+
+        var response = await PostMetricAsync(app, new OpenTelemetry.Proto.Metrics.V1.Metric { Name = name, Gauge = gauge });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var instrument = Assert.Single(await PostAsync<InstrumentDto[]>(app, "GetMetrics", new { }), m => m.Name == name);
+        foreach (var stat in new[] { "avg", "last", "min", "max" })
+        {
+            var series = await PostAsync<SeriesPageDto>(app, "GetMetricSeries", new { key = instrument.Key, stat });
+            Assert.Equal(3, Assert.Single(series.Series).Total);
+        }
+        (await app.GetTestClient().PostAsJsonAsync("/monitor/api/GetMetricTrends", new { })).EnsureSuccessStatusCode();
+    }
+
+    private static async Task<HttpResponseMessage> PostMetricAsync(
+        WebApplication app, OpenTelemetry.Proto.Metrics.V1.Metric metric, params (string Key, string Value)[] resourceAttributes)
+    {
+        var scope = new OpenTelemetry.Proto.Metrics.V1.ScopeMetrics();
+        scope.Metrics.Add(metric);
+        var resource = new OpenTelemetry.Proto.Metrics.V1.ResourceMetrics { Resource = new OpenTelemetry.Proto.Resource.V1.Resource() };
+        foreach (var (key, value) in resourceAttributes)
+        {
+            resource.Resource.Attributes.Add(new OpenTelemetry.Proto.Common.V1.KeyValue
+            {
+                Key = key,
+                Value = new OpenTelemetry.Proto.Common.V1.AnyValue { StringValue = value },
+            });
+        }
+        resource.ScopeMetrics.Add(scope);
+        var message = new OpenTelemetry.Proto.Collector.Metrics.V1.ExportMetricsServiceRequest();
+        message.ResourceMetrics.Add(resource);
+        var content = new ByteArrayContent(Google.Protobuf.MessageExtensions.ToByteArray(message));
+        content.Headers.ContentType = new("application/x-protobuf");
+        return await app.GetTestClient().PostAsync("/monitor/otlp/v1/metrics", content);
+    }
+
+    [Theory]
     [InlineData("text/plain", "x", HttpStatusCode.UnsupportedMediaType)]
     [InlineData("application/x-protobuf", "not protobuf at all", HttpStatusCode.BadRequest)]
     [InlineData("application/json", "{\"resourceSpans\":[{\"scopeSpans\":[{\"spans\":[{\"traceId\":\"zz\"}]}]}]}", HttpStatusCode.BadRequest)]

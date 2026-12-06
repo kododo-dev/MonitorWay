@@ -24,8 +24,8 @@ const ServicePicker = ({ services, value, onChange }: Props) => {
       value={value ?? ''}
       onChange={e => onChange(e.target.value || null)}
       data-testid="service-picker"
-      sx={{ minWidth: 160, '& .MuiSelect-select': { py: 0.5, fontSize: '0.78rem' } }}
-      slotProps={{ select: { displayEmpty: true } }}
+      sx={{ minWidth: 160, '& .MuiOutlinedInput-root': { bgcolor: 'background.paper', fontSize: '0.875rem' } }}
+      slotProps={{ select: { displayEmpty: true, SelectDisplayProps: { 'aria-label': t.services } } }}
     >
       <MenuItem value="">{t.allServices}</MenuItem>
       {options.map(service => <MenuItem key={service} value={service}>{service}</MenuItem>)}

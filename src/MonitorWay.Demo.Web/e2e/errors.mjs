@@ -41,7 +41,7 @@ const counts = async (page) => (await errorRows(page).allInnerTexts()).map((t) =
   record('most frequent first', sorted.length > 0 && sorted.every((c, i) => i === 0 || c <= sorted[i - 1]), sorted.join(','));
   record('sort in the address', page.url().includes('sort=count'), page.url());
 
-  const search = page.getByPlaceholder('Search types, messages, stack traces…');
+  const search = page.getByPlaceholder('Search types, messages, stack traces');
   await search.fill('type:Timeout');
   await page.waitForTimeout(800);
   const types = await errorRows(page).allInnerTexts();

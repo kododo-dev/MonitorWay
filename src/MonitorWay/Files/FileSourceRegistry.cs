@@ -1,9 +1,12 @@
+using System.Collections.Concurrent;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using Kododo.MonitorWay.Sources;
 using Microsoft.Extensions.FileSystemGlobbing;
 using Microsoft.Extensions.FileSystemGlobbing.Abstractions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Kododo.MonitorWay.Files;
 
@@ -11,7 +14,8 @@ namespace Kododo.MonitorWay.Files;
 /// The files matched by the configured patterns. Rescans for new and removed files (rotation) and keeps
 /// the indexes of files that were opened up to date as they grow.
 /// </summary>
-internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patterns, string contentRoot, TimeProvider time)
+internal sealed class FileSourceRegistry(
+    IReadOnlyList<FileSourceOptions> patterns, string contentRoot, TimeProvider time, ILogger? logger = null)
     : BackgroundService
 {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(1);
@@ -26,8 +30,7 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
     {
         get
         {
-            if (_lastScan == DateTimeOffset.MinValue)
-                Rescan();
+            EnsureScanned();
             return Volatile.Read(ref _sources);
         }
     }
@@ -42,9 +45,23 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
     {
         get
         {
-            if (_lastScan == DateTimeOffset.MinValue)
-                Rescan();
+            EnsureScanned();
             return Volatile.Read(ref _views);
+        }
+    }
+
+    /// <summary>Scans once before the first use; a scan that fails leaves what was found and waits for the next one.</summary>
+    private void EnsureScanned()
+    {
+        if (_lastScan != DateTimeOffset.MinValue)
+            return;
+        try
+        {
+            Rescan();
+        }
+        catch (Exception e)
+        {
+            LogOnce("rescan", e, "MonitorWay could not scan for log files.");
         }
     }
 
@@ -60,9 +77,39 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
 
     public void Rescan()
     {
+        try
+        {
+            Scan();
+        }
+        finally
+        {
+            // Also after a failure: the next scan is the next tick's, not one on every access.
+            _lastScan = time.GetUtcNow();
+        }
+    }
+
+    private void Scan()
+    {
         var found = new List<(string Path, FileDescription Description, FileSourceOptions Options)>();
         foreach (var pattern in patterns)
-            found.AddRange(Match(pattern.Pattern).Select(f => (f.Path, f.Description, pattern)));
+        {
+            (string Path, FileDescription Description)[] files;
+            try
+            {
+                files = Match(pattern.Pattern).ToArray();
+                _matches[pattern] = files;
+                Recovered("list:" + pattern.Pattern);
+            }
+            catch (Exception e)
+            {
+                // The files found before stay listed until the pattern can be read again: a network share that is away
+                // for a moment must not drop its files and their indexes.
+                files = _matches.GetValueOrDefault(pattern) ?? [];
+                if (e is not DirectoryNotFoundException || files.Length > 0)
+                    LogOnce("list:" + pattern.Pattern, e, "MonitorWay could not list the files of '{Pattern}'.", pattern.Pattern);
+            }
+            found.AddRange(files.Select(f => (f.Path, f.Description, pattern)));
+        }
 
         lock (_lock)
         {
@@ -79,11 +126,24 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
             _views = BuildViews(sources);
             // A file left out stays out; one that disappeared is described again if it comes back.
             _skipped.IntersectWith(found.Select(f => f.Path));
-            _lastScan = time.GetUtcNow();
         }
     }
 
+    /// <summary>Problems logged and not yet over, by what they concern: each is logged when it starts, not on every scan.</summary>
+    private readonly ConcurrentDictionary<string, byte> _logged = new(StringComparer.Ordinal);
+
+    private void LogOnce(string key, Exception e, string message, params object?[] args)
+    {
+        if (_logged.TryAdd(key, 0))
+            logger?.LogWarning(e, message, args);
+    }
+
+    private void Recovered(string key) => _logged.TryRemove(key, out _);
+
     private readonly HashSet<string> _skipped = new(StringComparer.Ordinal);
+
+    /// <summary>What each pattern matched in the last scan that could read it.</summary>
+    private readonly ConcurrentDictionary<FileSourceOptions, (string Path, FileDescription Description)[]> _matches = new();
 
     private ILogSource[] BuildViews(List<(FileLogSource Source, FileSourceOptions Options)> sources)
     {
@@ -125,14 +185,27 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
     private static string MergedId((string? Group, string Name) key) =>
         "merged-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{key.Group}\n{key.Name}")))[..12].ToLowerInvariant();
 
-    /// <summary>The host's description of a newly found file, or the default one; <c>null</c> when the file is left out.</summary>
+    /// <summary>
+    /// The host's description of a newly found file, or the default one; <c>null</c> when the file is left out. A file
+    /// whose description fails is left out of this scan and described again in the next one.
+    /// </summary>
     private FileDescription? Describe(string path, FileDescription defaults, FileSourceOptions options)
     {
         if (options.Describe is null)
             return defaults;
         if (_skipped.Contains(path))
             return null;
-        var description = options.Describe(path);
+        FileDescription? description;
+        try
+        {
+            description = options.Describe(path);
+        }
+        catch (Exception e)
+        {
+            LogOnce("describe:" + path, e, "MonitorWay could not describe the log file '{Path}'; it is left out until it can.", path);
+            return null;
+        }
+        Recovered("describe:" + path);
         if (description is null)
             _skipped.Add(path);
         return description;
@@ -143,12 +216,55 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
         using var timer = new PeriodicTimer(RefreshInterval, time);
         do
         {
-            if (time.GetUtcNow() - _lastScan >= RescanInterval)
-                Rescan();
-            ReleaseIndexes(Environment.TickCount64);
-            foreach (var source in Volatile.Read(ref _sources))
-                source.Refresh();
+            // A failure must not stop the service: an exception leaving it would stop the host.
+            try
+            {
+                Tick();
+            }
+            catch (Exception e)
+            {
+                logger?.LogError(e, "MonitorWay could not refresh the log files.");
+            }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    /// <summary>Rescans when it is time, then releases idle indexes and refreshes the files; each step runs whatever the others do.</summary>
+    internal void Tick()
+    {
+        if (time.GetUtcNow() - _lastScan >= RescanInterval)
+        {
+            try
+            {
+                Rescan();
+                Recovered("rescan");
+            }
+            catch (Exception e)
+            {
+                LogOnce("rescan", e, "MonitorWay could not scan for log files.");
+            }
+        }
+
+        try
+        {
+            ReleaseIndexes(Environment.TickCount64);
+        }
+        catch (Exception e)
+        {
+            LogOnce("release", e, "MonitorWay could not release the indexes of idle log files.");
+        }
+
+        foreach (var source in Volatile.Read(ref _sources))
+        {
+            try
+            {
+                source.Refresh();
+                Recovered("refresh:" + source.Path);
+            }
+            catch (Exception e)
+            {
+                LogOnce("refresh:" + source.Path, e, "MonitorWay could not refresh the log file '{Path}'.", source.Path);
+            }
+        }
     }
 
     /// <summary>A file not read for this long has its index released.</summary>
@@ -174,14 +290,15 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
     private IEnumerable<(string Path, FileDescription Description)> Match(string pattern)
     {
         var (root, relative) = Split(pattern);
+        // Not an empty result: the directory may be on a share that is away for a moment.
         if (!Directory.Exists(root))
-            return [];
+            throw new DirectoryNotFoundException($"The directory '{root}' was not found.");
 
         var matcher = new Matcher(OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         matcher.AddInclude(relative);
-        return matcher.Execute(new DirectoryInfoWrapper(new DirectoryInfo(root))).Files
+        return matcher.Execute(new AccessibleDirectory(new DirectoryInfo(root), isRoot: true)).Files
             .Select(f => System.IO.Path.GetFullPath(System.IO.Path.Combine(root, f.Path)))
-            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .OrderByDescending(LastWriteTime)
             .Select(path => (path, DefaultDescription(path, root)));
     }
 
@@ -212,5 +329,86 @@ internal sealed class FileSourceRegistry(IReadOnlyList<FileSourceOptions> patter
         if (!System.IO.Path.IsPathRooted(root))
             root = System.IO.Path.Combine(contentRoot, root);
         return (System.IO.Path.GetFullPath(root.Length == 0 ? contentRoot : root), relative);
+    }
+
+    private static DateTime LastWriteTime(string path)
+    {
+        try
+        {
+            return File.GetLastWriteTimeUtc(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// A directory for the matcher that leaves out what cannot be read: a <c>**</c> pattern over a tree with one
+    /// directory the process may not list still finds the files in the others. A failure to list the root, or an I/O
+    /// error below it, is thrown instead: the result would look like the files were gone.
+    /// </summary>
+    internal sealed class AccessibleDirectory(DirectoryInfo directory, string? name = null, bool isRoot = false) : DirectoryInfoBase
+    {
+        // Below the root, what cannot be read is left out; the root itself that cannot be read is an error, not an
+        // empty directory.
+        private static readonly EnumerationOptions Options = Listing(ignoreInaccessible: true);
+        private static readonly EnumerationOptions RootOptions = Listing(ignoreInaccessible: false);
+
+        private static EnumerationOptions Listing(bool ignoreInaccessible) => new()
+        {
+            IgnoreInaccessible = ignoreInaccessible,
+            AttributesToSkip = 0,
+            RecurseSubdirectories = false,
+            MatchType = MatchType.Simple,
+            MatchCasing = OperatingSystem.IsWindows() ? MatchCasing.CaseInsensitive : MatchCasing.CaseSensitive,
+        };
+
+        public override string Name => name ?? directory.Name;
+        public override string FullName => directory.FullName;
+        public override DirectoryInfoBase? ParentDirectory => directory.Parent is { } parent ? new AccessibleDirectory(parent) : null;
+
+        public override IEnumerable<FileSystemInfoBase> EnumerateFileSystemInfos()
+        {
+            FileSystemInfo[] infos;
+            try
+            {
+                infos = directory.EnumerateFileSystemInfos("*", isRoot ? RootOptions : Options).ToArray();
+            }
+            catch (Exception e) when (!isRoot && e is DirectoryNotFoundException or UnauthorizedAccessException or SecurityException)
+            {
+                // Removed since its parent was listed, or not readable: skipped like the entries enumeration leaves out.
+                return [];
+            }
+            return infos.Select(info => info is DirectoryInfo child
+                ? (FileSystemInfoBase)new AccessibleDirectory(child)
+                : new FileInfoWrapper((FileInfo)info));
+        }
+
+        /// <summary>
+        /// The child directory as it is named on disk: the matcher ignores case on Windows, and a path spelled as in the
+        /// pattern would make the same file a second source.
+        /// </summary>
+        public override DirectoryInfoBase? GetDirectory(string path)
+        {
+            if (path == "..")
+                return new AccessibleDirectory(new DirectoryInfo(System.IO.Path.Combine(directory.FullName, path)), "..");
+            if (path.IndexOfAny(['*', '?', '/', '\\']) >= 0)
+            {
+                var child = new DirectoryInfo(System.IO.Path.Combine(directory.FullName, path));
+                return child.Exists ? new AccessibleDirectory(child) : null;
+            }
+            try
+            {
+                return directory.EnumerateDirectories(path, isRoot ? RootOptions : Options).FirstOrDefault() is { } found ? new AccessibleDirectory(found) : null;
+            }
+            catch (Exception e) when (!isRoot && e is DirectoryNotFoundException or UnauthorizedAccessException or SecurityException)
+            {
+                return null;
+            }
+        }
+
+        public override FileInfoBase GetFile(string path) =>
+            new FileInfoWrapper(new FileInfo(System.IO.Path.Combine(directory.FullName, path)));
     }
 }

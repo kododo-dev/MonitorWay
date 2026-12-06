@@ -1,6 +1,6 @@
 import type { WayApi } from '@kododo-dev/way-shell';
 import type {
-  AroundPage, EntriesPage, EntryDetail, EntryRow, ErrorDetail, ErrorQuery, ErrorsPage, ErrorStats, Instrument, MetricSeriesPage,
+  AroundPage, EntriesPage, EntryDetail, EntryRow, ErrorDetail, ErrorQuery, ErrorsPage, ErrorStats, Instrument, MetricSeriesPage, MetricTrend,
   MetricStats, Overview, Query, ServiceOverview, ServiceRow, Source, Stats, TraceDetail, TraceQuery, TracesPage, TraceStats,
 } from './api.model';
 
@@ -116,6 +116,9 @@ export const fetchServiceOverview = (from?: string, to?: string, service?: strin
 export const fetchServices = (): Promise<ServiceRow[]> =>
   post('GetServices');
 
+export const fetchMetricTrends = (service: string | null): Promise<MetricTrend[]> =>
+  post('GetMetricTrends', { service });
+
 export const fetchMetricStats = (): Promise<MetricStats> =>
   post('GetMetricStats');
 
@@ -124,17 +127,27 @@ export interface LiveHandlers {
   onGap: (count: number) => void;
   /** The source's ids are no longer valid (a file was truncated or replaced); load it again. */
   onReset: () => void;
-  onError: () => void;
+  /** `closed`: the browser gave up, as after an answer other than a stream (a proxy's 502 while the app restarts). */
+  onError: (closed: boolean) => void;
 }
 
 /**
  * Opens the live stream of entries newer than `after`, or appended from now on when it is omitted.
+ * `version` is the source's version `after` was read from; when the source has another one by then (the application
+ * restarted, the file was replaced), the stream resets instead of mixing the two.
  * Entries are delivered in batches (at most every 200 ms) so a burst of logs does not re-render the
  * list per entry.
  */
-export function openLiveStream(sourceId: string, query: Query, after: number | undefined, handlers: LiveHandlers): () => void {
+export function openLiveStream(
+  sourceId: string,
+  query: Query,
+  after: number | undefined,
+  version: number | undefined,
+  handlers: LiveHandlers,
+): () => void {
   const params = new URLSearchParams({ source: sourceId });
   if (after !== undefined) params.set('after', String(after));
+  if (version !== undefined) params.set('version', String(version));
   if (query.levels?.length) params.set('levels', query.levels.join(','));
   if (query.text) params.set('text', query.text);
   if (query.regex) params.set('regex', 'true');
@@ -159,7 +172,7 @@ export function openLiveStream(sourceId: string, query: Query, after: number | u
     source.close();
     handlers.onReset();
   });
-  source.onerror = () => handlers.onError();
+  source.onerror = () => handlers.onError(source.readyState === EventSource.CLOSED);
 
   return () => {
     window.clearInterval(timer);
