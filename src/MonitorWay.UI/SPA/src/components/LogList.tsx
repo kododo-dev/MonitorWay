@@ -6,11 +6,11 @@ import ListItemIcon from '@mui/material/ListItemIcon';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import Tooltip from '@mui/material/Tooltip';
-import Typography from '@mui/material/Typography';
 import LinearProgress from '@mui/material/LinearProgress';
 import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import BugReportOutlinedIcon from '@mui/icons-material/BugReportOutlined';
 import { useTheme } from '@mui/material/styles';
+import { EmptyState, codeSx } from '@kododo-dev/way-shell';
 import type { EntryRow } from '../api/api.model';
 import { LEVEL_SHORT, levelColor, levelRowTint } from '../utils/levels';
 import { firstLine, formatFullTime, formatRowTime } from '../utils/format';
@@ -18,8 +18,9 @@ import { memberColor, shortMember } from '../utils/members';
 import { useI18n } from '../i18n/i18n';
 import Highlight from './Highlight';
 
-const ROW_HEIGHT = 24;
-const TIME_WIDTH = 150;
+const ROW_HEIGHT = 28;
+const TIME_WIDTH = 156;
+const COMPACT_TIME_WIDTH = 84;
 const LEVEL_WIDTH = 44;
 const CATEGORY_WIDTH = 240;
 
@@ -203,24 +204,25 @@ const LogList = ({
   }, [rows, hasOlder, loadingOlder, onLoadOlder, hasNewer, loadingNewer, onLoadNewer]);
 
   const border = theme.palette.divider;
-  const headerCell = { px: 1, flexShrink: 0, color: theme.palette.text.secondary, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em' } as const;
+  const timeWidth = compact ? COMPACT_TIME_WIDTH : TIME_WIDTH;
+  const headerCell = { px: 1, flexShrink: 0, color: theme.palette.text.secondary, fontSize: '0.8125rem', fontWeight: 500 } as const;
 
   return (
     <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', height: 28, borderBottom: `1px solid ${border}`, flexShrink: 0 }}>
-        <Box sx={{ ...headerCell, width: TIME_WIDTH }}>{t.time}</Box>
+      <Box sx={{ display: 'flex', alignItems: 'center', height: 36, borderBottom: `1px solid ${border}`, flexShrink: 0 }}>
+        <Box sx={{ ...headerCell, width: timeWidth }}>{t.time}</Box>
         <Box sx={{ ...headerCell, width: LEVEL_WIDTH }} />
         {!compact && <Box sx={{ ...headerCell, width: CATEGORY_WIDTH }}>{t.category}</Box>}
         <Box sx={{ ...headerCell, flex: 1 }}>{t.message}</Box>
       </Box>
 
-      {loadingOlder && <LinearProgress sx={{ position: 'absolute', top: 28, left: 0, right: 0, height: 2, zIndex: 1 }} />}
+      {loadingOlder && <LinearProgress sx={{ position: 'absolute', top: 36, left: 0, right: 0, height: 2, zIndex: 1 }} />}
       {loadingNewer && <LinearProgress sx={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 2, zIndex: 1 }} />}
 
       {/* The browser's own scroll anchoring would fight the compensation above and make the view drift. */}
       <Box ref={scrollRef} onScroll={onScroll} sx={{ flex: 1, overflow: 'auto', position: 'relative', overflowAnchor: 'none' }}>
         {rows.length === 0 ? (
-          <Typography sx={{ p: 3, color: theme.palette.text.secondary, fontSize: '0.85rem' }}>{emptyText}</Typography>
+          <EmptyState title={emptyText} />
         ) : (
           <Box sx={{ height: virtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
             {virtualizer.getVirtualItems().map(item => {
@@ -242,21 +244,21 @@ const LogList = ({
                     height: ROW_HEIGHT,
                     transform: `translateY(${item.start}px)`,
                     display: 'flex', alignItems: 'center',
-                    fontSize: '0.8rem', lineHeight: `${ROW_HEIGHT}px`,
+                    fontFamily: codeSx.fontFamily, fontSize: '0.8125rem', lineHeight: `${ROW_HEIGHT}px`,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
-                    background: selected ? (isDark ? '#2f3b4a' : '#e3f2fd') : levelRowTint(row.level, isDark),
-                    borderBottom: `1px solid ${isDark ? '#232323' : '#eee'}`,
+                    background: selected ? (theme.palette.action.selected) : levelRowTint(row.level, isDark),
+                    borderBottom: `1px solid ${theme.palette.divider}`,
                     boxShadow: isAnchor ? `inset 3px 0 0 ${theme.palette.primary.main}` : undefined,
-                    '&:hover': { background: selected ? undefined : (isDark ? '#2a2a2a' : '#f0f0f0') },
+                    '&:hover': { background: selected ? undefined : theme.palette.action.hover },
                   }}
                 >
                   <Tooltip title={formatFullTime(row.timestamp)} placement="top-start" enterDelay={600} disableInteractive>
-                    <Box sx={{ width: TIME_WIDTH, px: 1, flexShrink: 0, color: theme.palette.text.secondary }}>
-                      {formatRowTime(row.timestamp)}
+                    <Box sx={{ width: timeWidth, px: 1, flexShrink: 0, color: theme.palette.text.secondary }}>
+                      {compact ? formatRowTime(row.timestamp).slice(6, 14) : formatRowTime(row.timestamp)}
                     </Box>
                   </Tooltip>
-                  <Box sx={{ width: LEVEL_WIDTH, px: 1, flexShrink: 0, fontWeight: 700, color: levelColor(row.level, isDark) }}>
+                  <Box sx={{ width: LEVEL_WIDTH, px: 1, flexShrink: 0, fontWeight: 600, color: levelColor(row.level, isDark) }}>
                     {LEVEL_SHORT[row.level]}
                   </Box>
                   {!compact && (
@@ -270,7 +272,7 @@ const LogList = ({
                         <Box
                           component="span"
                           sx={{
-                            flexShrink: 0, px: 0.75, lineHeight: '16px', fontSize: '0.7rem', borderRadius: 1,
+                            flexShrink: 0, px: 0.75, lineHeight: '16px', fontSize: '0.8125rem', borderRadius: 1,
                             color: memberColor(row.member, isDark),
                             border: `1px solid ${memberColor(row.member, isDark)}`,
                           }}
@@ -293,11 +295,10 @@ const LogList = ({
 
       {!anchored && !isFollowing && rows.length > 0 && (
         <Button
-          size="small"
           variant="contained"
-          startIcon={<ArrowDownwardIcon sx={{ fontSize: 16 }} />}
+          startIcon={<ArrowDownwardIcon />}
           onClick={scrollToEnd}
-          sx={{ position: 'absolute', right: 20, bottom: 16, textTransform: 'none', fontSize: '0.75rem' }}
+          sx={{ position: 'absolute', right: 20, bottom: 16 }}
         >
           {newCount > 0 ? t.newEntries(newCount) : t.jumpToLatest}
         </Button>
@@ -317,7 +318,7 @@ const LogList = ({
               setMenu(null);
               action.onClick();
             }}
-            sx={{ fontSize: '0.8rem' }}
+            sx={{ fontSize: '0.875rem' }}
           >
             <ListItemIcon sx={{ '& svg': { fontSize: 18 } }}>{action.icon}</ListItemIcon>
             {action.label}

@@ -72,17 +72,71 @@ public class RetentionTests
     }
 
     [Fact]
-    public void MaxAge_EntryOlderThanTheLimitIsNotKept()
+    public void MaxAge_CountsFromWhenTheEntryWasReceived()
     {
         var time = new FakeTimeProvider();
         using var buffer = TestBuffer.Create(m => m.Pool(LogLevel.Warning).KeepFor(TimeSpan.FromMinutes(1)), time);
 
-        buffer.Append(TestBuffer.Entry(LogLevel.Warning, "old", timestamp: time.GetUtcNow() - TimeSpan.FromMinutes(5)));
-        buffer.Append(TestBuffer.Entry(LogLevel.Information, "info", timestamp: time.GetUtcNow() - TimeSpan.FromMinutes(5)));
-
+        // Sent late over OTLP: its own time stays as it came, but it is kept as long as one received now.
+        buffer.Append(TestBuffer.Entry(LogLevel.Warning, "old", timestamp: time.GetUtcNow() - TimeSpan.FromDays(5)));
         var entries = buffer.ReadBefore(null, 10, LogQueryMatcher.All, out _);
+        Assert.Equal(["old"], entries.Select(e => e.Message));
+        Assert.Equal(time.GetUtcNow() - TimeSpan.FromDays(5), entries[0].Timestamp);
 
-        Assert.Equal(["info"], entries.Select(e => e.Message));
+        time.Advance(TimeSpan.FromSeconds(61));
+        Assert.Empty(buffer.ReadBefore(null, 10, LogQueryMatcher.All, out _));
+    }
+
+    [Fact]
+    public void MaxAge_EntriesWithOddTimesDoNotDisturbCleanupOrPaging()
+    {
+        var time = new FakeTimeProvider();
+        using var buffer = TestBuffer.Create(m => m.Pool(LogLevel.Warning).KeepFor(TimeSpan.FromMinutes(1)), time);
+        var now = time.GetUtcNow();
+
+        buffer.Append(TestBuffer.Entry(LogLevel.Warning, "first", timestamp: now));
+        for (var i = 0; i < 3_000; i++)
+            buffer.Append(TestBuffer.Entry(LogLevel.Warning, "past", timestamp: now - TimeSpan.FromDays(400)));
+        buffer.Append(TestBuffer.Entry(LogLevel.Warning, "future", timestamp: now + TimeSpan.FromDays(400)));
+        time.Advance(TimeSpan.FromSeconds(30));
+        buffer.Append(TestBuffer.Entry(LogLevel.Warning, "last", timestamp: time.GetUtcNow()));
+
+        // Paging walks all of them by id.
+        var read = new List<string>();
+        long? before = null;
+        bool hasMore;
+        do
+        {
+            var page = buffer.ReadBefore(before, 500, LogQueryMatcher.All, out hasMore);
+            read.InsertRange(0, page.Select(e => e.Message));
+            before = page.Count > 0 ? page[0].Id : before;
+        } while (hasMore);
+        Assert.Equal(3_003, read.Count);
+        Assert.Equal("first", read[0]);
+        Assert.Equal("last", read[^1]);
+
+        // A minute after the first batch was received, it is gone, whatever its times; the entry received later stays.
+        time.Advance(TimeSpan.FromSeconds(36));
+        Assert.Equal(1, buffer.CountOf(LogLevel.Warning));
+        Assert.Equal(["last"], buffer.ReadAfter(0, 10, LogQueryMatcher.All, out _).Select(e => e.Message));
+    }
+
+    [Fact]
+    public void MaxAge_ExpiredEntriesAreHiddenBeforeTheTimerRemovesThem()
+    {
+        var time = new FakeTimeProvider();
+        using var buffer = TestBuffer.Create(m => m.Pool(LogLevel.Warning).KeepFor(TimeSpan.FromMinutes(10)), time);
+
+        buffer.Append(TestBuffer.Entry(LogLevel.Warning, "early", timestamp: time.GetUtcNow()));
+        time.Advance(TimeSpan.FromMinutes(5));
+        var later = buffer.Append(TestBuffer.Entry(LogLevel.Warning, "later", timestamp: time.GetUtcNow()))!;
+        // The timer checks every 5 seconds; just past the limit it has not run yet.
+        time.Advance(TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1));
+
+        Assert.Equal(["later"], buffer.ReadBefore(null, 10, LogQueryMatcher.All, out _).Select(e => e.Message));
+        Assert.Equal(["later"], buffer.ReadAfter(0, 10, LogQueryMatcher.All, out _).Select(e => e.Message));
+        Assert.Null(buffer.Find(later.Id - 1));
+        Assert.NotNull(buffer.Find(later.Id));
     }
 
     [Fact]

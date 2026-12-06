@@ -89,6 +89,68 @@ public class FileApiTests
         Assert.Equal("reset", eventName);
     }
 
+    [Fact]
+    public async Task Stream_ResumesFromLastEventId()
+    {
+        using var file = new ClefFile().AppendMany(5);
+        await using var app = await StartAsync(file);
+        var id = await FileIdAsync(app);
+        var page = await PostAsync<EntriesPageDto>(app, "GetEntries", new { sourceId = id });
+
+        // Reconnecting after the third entry, with the after of the first request (the start).
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/monitor/api/stream?source={id}&after=0");
+        request.Headers.Add("Last-Event-ID", $"f{page.Version}:{page.Entries[2].Id}");
+        using var response = await app.GetTestClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation.Token));
+
+        var (_, data) = await NextEventAsync(reader, cancellation.Token);
+        Assert.Equal("Order 3 handled", JsonSerializer.Deserialize<EntryRowDto>(data, Json)!.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stream_ResumedAfterTheFileWasTruncatedOrReplaced_Resets(bool replacedWithLonger)
+    {
+        using var file = new ClefFile().AppendMany(5);
+        await using var app = await StartAsync(file);
+        var id = await FileIdAsync(app);
+        var page = await PostAsync<EntriesPageDto>(app, "GetEntries", new { sourceId = id });
+        // The place the browser reached before the connection was lost.
+        var lastEventId = $"f{page.Version}:{new FileInfo(file.Path).Length}";
+
+        if (replacedWithLonger)
+        {
+            // The source tells a replaced file by its first bytes, once it has indexed them.
+            var indexed = DateTime.UtcNow.AddSeconds(10);
+            while ((await PostAsync<StatsDto>(app, "GetStats", new { sourceId = id })).File is not { } stats
+                || stats.IndexedBytes < stats.Length)
+            {
+                Assert.True(DateTime.UtcNow < indexed);
+                await Task.Delay(50);
+            }
+            // Longer than before: only the version tells the old positions are of another file.
+            File.WriteAllText(file.Path, string.Concat(Enumerable.Range(1_000, 50).Select(i => ClefFile.Line(i) + "\n")));
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while ((await PostAsync<EntriesPageDto>(app, "GetEntries", new { sourceId = id })).Version == page.Version && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+        }
+        else
+        {
+            // Shorter than the place reached, whether or not the source noticed yet (or, after a restart, could tell).
+            File.WriteAllText(file.Path, ClefFile.Line(100) + "\n");
+        }
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/monitor/api/stream?source={id}");
+        request.Headers.Add("Last-Event-ID", lastEventId);
+        using var response = await app.GetTestClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
+        var body = await response.Content.ReadAsStringAsync(cancellation.Token);
+
+        Assert.StartsWith("event: reset", body);
+    }
+
     private static async Task<(string Event, string Data)> NextEventAsync(StreamReader reader, CancellationToken cancellationToken)
     {
         string? eventName = null;

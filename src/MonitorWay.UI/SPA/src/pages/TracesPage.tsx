@@ -4,40 +4,37 @@ import Alert from '@mui/material/Alert';
 import Chip from '@mui/material/Chip';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
-import InputAdornment from '@mui/material/InputAdornment';
-import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
-import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
-import HourglassBottomIcon from '@mui/icons-material/HourglassBottom';
-import PauseIcon from '@mui/icons-material/Pause';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import SearchIcon from '@mui/icons-material/Search';
-import { useTheme } from '@mui/material/styles';
-import { PageHeader, useShell } from '@kododo-dev/way-shell';
+import { alpha, useTheme } from '@mui/material/styles';
+import { EmptyState, LoadingRows, StatusTag } from '@kododo-dev/way-shell';
 import { fetchTraces, fetchTraceStats } from '../api/api';
 import type { TraceQuery, TraceRow, TraceStats } from '../api/api.model';
-import SearchHelp from '../components/SearchHelp';
+import Header from '../components/Header';
+import LiveButton from '../components/LiveButton';
+import RowLink from '../components/RowLink';
+import SearchInput from '../components/SearchInput';
 import ServicePicker from '../components/ServicePicker';
 import { useServices } from '../hooks/useServices';
+import { cardSx, headSx } from '../utils/card';
 import { useI18n } from '../i18n/i18n';
 import { formatBytes, formatCount, formatRowTime } from '../utils/format';
 import { hasToken, serviceOf, toggleToken, withService } from '../utils/search';
-import { formatMs, serviceColor } from '../utils/traces';
+import { formatMs, mergeNewest, readNewest, serviceColor } from '../utils/traces';
 
+const toggleSx = { px: 1.25, whiteSpace: 'nowrap', bgcolor: 'background.paper' };
 const PAGE = 100;
+const CATCH_UP_PAGES = 5;
 const REFRESH_MS = 3_000;
 const ERRORS_TOKEN = 'status:error';
 
 /** The stored traces, newest first, following new ones live; a click opens the trace. */
 const TracesPage = () => {
   const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
   const { t } = useI18n();
-  const { navigate, wayId } = useShell();
   const compact = useMediaQuery(theme.breakpoints.down('md'));
 
   const [params, setParams] = useSearchParams();
@@ -85,25 +82,25 @@ const TracesPage = () => {
     };
   }, []);
 
-  // The newest page; the rows already loaded further back stay, without the traces stored again since.
+  const newestId = useRef(0);
+  useEffect(() => {
+    newestId.current = rows[0]?.id ?? 0;
+  }, [rows]);
+
+  // The rows already loaded further back stay, without the traces stored again since. When more were stored than a few
+  // pages, the list starts again from the newest, and older ones load on demand.
   const refresh = useCallback((replace: boolean) => {
     const key = queryKey;
-    return fetchTraces(query, undefined, PAGE)
-      .then(page => {
+    return readNewest(before => fetchTraces(query, before, PAGE), replace ? -1 : newestId.current, replace ? 1 : CATCH_UP_PAGES)
+      .then(({ fresh, gap, error }) => {
         if (current.current !== key) return;
-        setError(page.error ?? null);
-        if (replace) {
-          setRows(page.traces);
-          setHasMore(page.hasMore);
+        setError(error);
+        if (replace || gap) {
+          setRows(fresh);
+          setHasMore(gap);
           return;
         }
-        setRows(prev => {
-          const top = prev[0]?.id ?? 0;
-          const added = page.traces.filter(r => r.id > top);
-          if (!added.length) return prev;
-          const again = new Set(added.map(r => r.traceId));
-          return [...added, ...prev.filter(r => !again.has(r.traceId))];
-        });
+        setRows(prev => mergeNewest(prev, fresh));
       })
       .catch(e => { if (current.current === key) setError(String(e)); })
       .finally(() => { if (current.current === key) setLoadedKey(key); });
@@ -143,84 +140,40 @@ const TracesPage = () => {
   const emptyText = loading ? t.loading : query.text || query.from ? t.noTraceMatches : t.noTraces;
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: theme.palette.background.default }}>
-      <PageHeader title={t.traces}>
-        <TextField
-          size="small"
-          value={text}
-          onChange={e => setText(e.target.value)}
-          placeholder={t.tracesSearchPlaceholder}
-          sx={{ flex: 1, minWidth: 160, mx: compact ? 0 : 1 }}
-          slotProps={{
-            input: {
-              startAdornment: <InputAdornment position="start"><SearchIcon sx={{ fontSize: 18 }} /></InputAdornment>,
-              endAdornment: (
-                <InputAdornment position="end">
-                  <Tooltip title={<SearchHelp rows={t.tracesSearchHelp} />} placement="bottom-end">
-                    <HelpOutlineIcon sx={{ fontSize: 16, color: theme.palette.text.secondary, cursor: 'help' }} />
-                  </Tooltip>
-                </InputAdornment>
-              ),
-            },
-          }}
-        />
-        <Tooltip title={live ? t.liveOn : t.liveOff}>
-          <Button
-            size="small"
-            variant={live ? 'contained' : 'outlined'}
-            color={live ? 'success' : 'inherit'}
-            onClick={() => setLive(v => !v)}
-            startIcon={live ? <PauseIcon sx={{ fontSize: 16 }} /> : <PlayArrowIcon sx={{ fontSize: 16 }} />}
-            sx={{ textTransform: 'none', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
-          >
-            {t.live}
-          </Button>
-        </Tooltip>
-      </PageHeader>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+      <Header title={t.traces}>
+        <SearchInput value={text} onChange={setText} placeholder={t.tracesSearchPlaceholder} help={t.tracesSearchHelp} />
+        <LiveButton live={live} onToggle={() => setLive(v => !v)} />
+      </Header>
 
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 2, py: 0.75, borderBottom: `1px solid ${border}`, flexWrap: 'wrap' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: { xs: 2, md: 3.5 }, pb: 1.5, flexWrap: 'wrap' }}>
         <ServicePicker services={services} value={serviceOf(text)} onChange={s => setText(prev => withService(prev, s))} />
-        <Tooltip title={t.onlyErrors}>
-          <ToggleButton value="errors" size="small" selected={errorsOnly} onChange={() => setText(prev => toggleToken(prev, ERRORS_TOKEN))} sx={{ px: 0.75, py: 0.4 }}>
-            <ErrorOutlineIcon sx={{ fontSize: 18 }} />
-          </ToggleButton>
-        </Tooltip>
+        <ToggleButton value="errors" size="small" selected={errorsOnly} onChange={() => setText(prev => toggleToken(prev, ERRORS_TOKEN))} sx={toggleSx}>{t.withErrors}</ToggleButton>
         {slowToken && stats && (
-          <Tooltip title={t.onlySlow(formatMs(stats.slowThresholdMs))}>
-            <ToggleButton value="slow" size="small" selected={slowOnly} onChange={() => setText(prev => toggleToken(prev, slowToken))} sx={{ px: 0.75, py: 0.4 }}>
-              <HourglassBottomIcon sx={{ fontSize: 18 }} />
-            </ToggleButton>
-          </Tooltip>
+          <ToggleButton value="slow" size="small" selected={slowOnly} onChange={() => setText(prev => toggleToken(prev, slowToken))} sx={toggleSx}>{t.slow(formatMs(stats.slowThresholdMs))}</ToggleButton>
         )}
         {timeWindow && (
           <Chip
-            size="small"
-            color="primary"
             variant="outlined"
             label={t.selectedRange(formatRowTime(timeWindow.from).slice(0, 14), formatRowTime(timeWindow.to).slice(0, 14))}
             onDelete={() => setTimeWindow(null)}
-            sx={{ fontSize: '0.72rem' }}
           />
         )}
         <Box sx={{ flex: 1 }} />
         {stats && (
           <Tooltip title={stats.pools.map(p => `${t.tracePools[p.name] ?? p.name}: ${formatCount(p.count)}`).join(' · ')}>
-            <Typography sx={{ fontSize: '0.72rem', color: theme.palette.text.secondary, whiteSpace: 'nowrap' }}>
+            <Typography sx={{ fontSize: '0.8125rem', color: theme.palette.text.secondary, whiteSpace: 'nowrap' }}>
               {t.tracesShown(formatCount(rows.length))} / {formatCount(stored)} · {t.memory} {formatBytes(stats.totalBytes)} / {formatBytes(stats.maxTotalBytes)}
             </Typography>
           </Tooltip>
         )}
       </Box>
 
-      {stats && !stats.exported && <Alert severity="info" sx={{ borderRadius: 0 }}>{t.tracesNotExported}</Alert>}
-      {error && <Alert severity="error" sx={{ borderRadius: 0, py: 0 }}>{error}</Alert>}
+      {stats && !stats.exported && <Alert severity="info" sx={{ mx: { xs: 2, md: 3.5 }, mb: 1.5 }}>{t.tracesNotExported}</Alert>}
+      {error && <Alert severity="error" sx={{ mx: { xs: 2, md: 3.5 }, mb: 1.5 }}>{error}</Alert>}
 
-      <Box sx={{ flex: 1, overflow: 'auto' }}>
-        <Box sx={{
-          display: 'grid', gridTemplateColumns: columns, gap: 1.5, px: 2, py: 0.5, position: 'sticky', top: 0, zIndex: 1,
-          background: theme.palette.background.paper, borderBottom: `1px solid ${border}`,
-          fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: theme.palette.text.secondary,
-        }}>
+      <Box component="section" sx={cardSx}>
+        <Box sx={{ ...headSx, display: 'grid', gridTemplateColumns: columns, gap: 1.5, px: 2 }}>
           <span>{t.traceColumns.start}</span>
           <span>{t.traceColumns.name}</span>
           {!compact && <span>{t.traceColumns.service}</span>}
@@ -229,26 +182,24 @@ const TracesPage = () => {
         </Box>
 
         {rows.length === 0 && (
-          <Typography sx={{ p: 3, fontSize: '0.85rem', color: theme.palette.text.secondary }}>{emptyText}</Typography>
+          loading ? <LoadingRows /> : (
+            <EmptyState title={emptyText} action={query.text || query.from ? <Button variant="outlined" color="inherit" onClick={() => { setText(''); setTimeWindow(null); }}>{t.clearFilters}</Button> : undefined} />
+          )
         )}
 
         {sorted.map(row => (
-          <Box
+          <RowLink
             key={row.traceId}
+            path={`traces/${row.traceId}`}
             data-testid="trace-row"
             data-trace-id={row.traceId}
             data-errors={row.errorCount}
-            role="link"
-            tabIndex={0}
-            onClick={() => navigate(wayId, `traces/${row.traceId}`)}
-            onKeyDown={e => { if (e.key === 'Enter') navigate(wayId, `traces/${row.traceId}`); }}
             sx={{
-              display: 'grid', gridTemplateColumns: columns, gap: 1.5, alignItems: 'center', px: 2, py: 0.6,
-              borderBottom: `1px solid ${border}`, cursor: 'pointer', fontSize: '0.8rem',
-              '&:hover': { background: theme.palette.action.hover },
+              display: 'grid', gridTemplateColumns: columns, gap: 1.5, alignItems: 'center', px: 2, py: 1, minHeight: 44,
+              '&:not(:last-child)': { borderBottom: `1px solid ${border}` },
             }}
           >
-            <Box sx={{ color: theme.palette.text.secondary, whiteSpace: 'nowrap', fontSize: '0.75rem' }}>
+            <Box sx={{ color: theme.palette.text.secondary, whiteSpace: 'nowrap', fontSize: '0.8125rem', fontVariantNumeric: 'tabular-nums' }}>
               {compact ? formatRowTime(row.start).slice(6, 14) : formatRowTime(row.start)}
             </Box>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
@@ -257,22 +208,16 @@ const TracesPage = () => {
                   <ErrorOutlineIcon sx={{ fontSize: 16, color: theme.palette.error.main, flexShrink: 0 }} />
                 </Tooltip>
               )}
-              <Box sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>{row.name}</Box>
+              <Box sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>{row.name}</Box>
               {row.statusCode && (
-                <Box sx={{
-                  flexShrink: 0, fontSize: '0.68rem', px: 0.6, borderRadius: 0.75,
-                  color: row.statusCode.startsWith('5') ? theme.palette.error.main : row.statusCode.startsWith('4') ? theme.palette.warning.main : theme.palette.text.secondary,
-                  border: '1px solid currentColor',
-                }}>
-                  {row.statusCode}
-                </Box>
+                <StatusTag level={row.statusCode.startsWith('5') ? 'error' : row.statusCode.startsWith('4') ? 'warning' : 'neutral'}>{row.statusCode}</StatusTag>
               )}
             </Box>
             {!compact && (
               <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', minWidth: 0, overflow: 'hidden' }}>
                 {row.services.map(service => (
-                  <Box key={service} sx={{ display: 'flex', alignItems: 'center', gap: 0.5, whiteSpace: 'nowrap', fontSize: '0.75rem' }}>
-                    <Box sx={{ width: 8, height: 8, borderRadius: '50%', background: serviceColor(service) }} />
+                  <Box key={service} sx={{ display: 'flex', alignItems: 'center', gap: 0.5, whiteSpace: 'nowrap', fontSize: '0.8125rem' }}>
+                    <Box sx={{ width: 8, height: 8, borderRadius: '50%', background: serviceColor(service, theme.palette.mode) }} />
                     {service}
                   </Box>
                 ))}
@@ -282,21 +227,21 @@ const TracesPage = () => {
               <Box sx={{
                 position: 'absolute', left: 0, top: 3, bottom: 3, borderRadius: 0.5,
                 width: `${Math.max(2, (row.durationMs / maxDuration) * 100)}%`,
-                background: row.errorCount > 0 ? (isDark ? '#5c2b2b' : '#fbe0e0') : (isDark ? '#23384d' : '#dcebfa'),
+                background: alpha(row.errorCount > 0 ? theme.palette.error.main : theme.palette.primary.main, 0.18),
               }} />
-              <Box sx={{ position: 'relative', pl: 0.5, fontSize: '0.75rem', whiteSpace: 'nowrap' }}>{formatMs(row.durationMs)}</Box>
+              <Box sx={{ position: 'relative', pl: 0.5, fontSize: '0.8125rem', whiteSpace: 'nowrap' }}>{formatMs(row.durationMs)}</Box>
             </Box>
             {!compact && (
-              <Box sx={{ fontSize: '0.75rem', color: theme.palette.text.secondary, whiteSpace: 'nowrap' }}>
+              <Box sx={{ fontSize: '0.8125rem', color: theme.palette.text.secondary, whiteSpace: 'nowrap' }}>
                 {row.spanCount}
               </Box>
             )}
-          </Box>
+          </RowLink>
         ))}
 
         {hasMore && rows.length > 0 && (
           <Box sx={{ p: 1.5, textAlign: 'center' }}>
-            <Button size="small" onClick={loadOlder} sx={{ textTransform: 'none' }}>{t.loadOlder}</Button>
+            <Button onClick={loadOlder}>{t.loadOlder}</Button>
           </Box>
         )}
       </Box>

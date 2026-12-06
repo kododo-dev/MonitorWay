@@ -145,6 +145,21 @@ public class TraceStoreTests
     }
 
     [Fact]
+    public void RequestsToIgnoredPaths_UnderAPathBase_AreDropped()
+    {
+        using var store = Create();
+        store.IgnoredRequests.Add("/monitor");
+        store.IgnoredRequests.AddPathBase("/app");
+
+        store.Add(Span("ui", "r", null, kind: TraceSpanKind.Server, attributes: [new("url.path", "/app/monitor/api/GetTraces")]), 10);
+        store.Add(Span("other", "r", null, kind: TraceSpanKind.Server, attributes: [new("url.path", "/application/monitor")]), 10);
+        store.Add(Span("app", "r", null, kind: TraceSpanKind.Server, attributes: [new("url.path", "/app/orders")]), 10);
+        _time.Advance(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(["app", "other"], Read(store).Select(t => t.TraceId).Order());
+    }
+
+    [Fact]
     public void ReadBefore_PagesNewestFirstAcrossPools()
     {
         using var store = Create();

@@ -1,3 +1,4 @@
+import { chartColors } from '@kododo-dev/way-shell';
 import type { SpanInfo } from '../api/api.model';
 
 /** A span in the waterfall: in the order of the tree (parent, then its children by start), with its depth. */
@@ -74,12 +75,38 @@ export function axisTicks(totalMs: number, count = 5): number[] {
   return ticks;
 }
 
-const SERVICE_COLORS = ['#1e88e5', '#8e24aa', '#00897b', '#f4511e', '#6d4c41', '#3949ab', '#c0ca33', '#d81b60'];
-
 /** A steady color per service, so the spans of one service look alike across traces. */
-export function serviceColor(service: string | null): string {
-  if (!service) return '#757575';
+export function serviceColor(service: string | null, mode: 'light' | 'dark'): string {
+  if (!service) return mode === 'dark' ? '#a7aeb9' : '#565d68';
   let hash = 0;
   for (let i = 0; i < service.length; i++) hash = (hash * 31 + service.charCodeAt(i)) | 0;
-  return SERVICE_COLORS[Math.abs(hash) % SERVICE_COLORS.length];
+  const colors = chartColors(mode);
+  return colors[Math.abs(hash) % colors.length];
+}
+
+interface Page<T> { traces: T[]; hasMore: boolean; error?: string | null }
+
+/**
+ * The traces stored since `newestKnown`, read page by page back to it, at most `maxPages`. `gap` is set when more were
+ * stored than that, so the rows shown before cannot be joined to them.
+ */
+export async function readNewest<T extends { id: number }>(
+  fetchPage: (before?: number) => Promise<Page<T>>, newestKnown: number, maxPages: number,
+): Promise<{ fresh: T[]; gap: boolean; error: string | null }> {
+  const read: T[] = [];
+  let page = await fetchPage();
+  read.push(...page.traces);
+  for (let i = 1; i < maxPages && page.hasMore && read.length > 0 && read[read.length - 1].id > newestKnown; i++) {
+    page = await fetchPage(read[read.length - 1].id);
+    read.push(...page.traces);
+  }
+  const fresh = read.filter(r => r.id > newestKnown);
+  return { fresh, gap: fresh.length === read.length && page.hasMore, error: page.error ?? null };
+}
+
+/** New rows on top; a trace stored again under a new id replaces its earlier row. */
+export function mergeNewest<T extends { traceId: string }>(rows: T[], fresh: T[]): T[] {
+  if (!fresh.length) return rows;
+  const again = new Set(fresh.map(r => r.traceId));
+  return [...fresh, ...rows.filter(r => !again.has(r.traceId))];
 }

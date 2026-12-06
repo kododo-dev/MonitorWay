@@ -55,11 +55,16 @@ internal static class EntryCapture
 /// <remarks>
 /// Entries logged while handling a request carry its path in the <c>RequestPath</c> property of the ASP.NET Core
 /// request scope; MonitorWay turns on scopes in the OpenTelemetry logging options for that. Traces are recognized by
-/// the <c>url.path</c> attribute of their server span.
+/// the <c>url.path</c> attribute of their server span. Both include the path base set by <c>UsePathBase</c>, which is
+/// learned from the requests to the UI (<see cref="AddPathBase"/>).
 /// </remarks>
 internal sealed class IgnoredRequests
 {
+    /// <summary>Path bases remembered; an application has one, or a few behind several proxies.</summary>
+    private const int MaxPathBases = 8;
+
     private volatile string[] _paths = [];
+    private volatile string[] _pathBases = [];
 
     public void Add(string path)
     {
@@ -69,6 +74,30 @@ internal sealed class IgnoredRequests
         lock (this)
             _paths = [.. _paths, normalized];
     }
+
+    /// <summary>
+    /// A path base the UI is served under, which the paths of requests then start with. Called for requests that passed
+    /// the UI's authorization; the most recently used are kept, so bases that are no longer used give way to new ones.
+    /// </summary>
+    public void AddPathBase(string? pathBase)
+    {
+        if (string.IsNullOrEmpty(pathBase))
+            return;
+        var normalized = "/" + pathBase.Trim('/');
+        // The usual case, the UI asking again under the base it used last, takes no lock.
+        if (normalized == "/" || _pathBases is [var latest, ..] && Same(latest, normalized))
+            return;
+        lock (this)
+        {
+            var others = Array.FindAll(_pathBases, b => !Same(b, normalized));
+            _pathBases = [normalized, .. others.Take(MaxPathBases - 1)];
+        }
+
+        static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The path bases remembered, most recently used first.</summary>
+    internal IReadOnlyList<string> PathBases => _pathBases;
 
     public bool Matches(IReadOnlyList<KeyValuePair<string, string?>> properties)
     {
@@ -83,17 +112,31 @@ internal sealed class IgnoredRequests
         return false;
     }
 
-    /// <summary>Whether a request path is one of the ignored paths or below one.</summary>
+    /// <summary>Whether a request path is one of the ignored paths or below one, with or without a known path base.</summary>
     public bool MatchesPath(string? value)
     {
         if (value is null)
             return false;
-        foreach (var path in _paths)
+        if (MatchesPath(value.AsSpan()))
+            return true;
+        foreach (var pathBase in _pathBases)
         {
-            if (value.StartsWith(path, StringComparison.OrdinalIgnoreCase) &&
-                (value.Length == path.Length || value[path.Length] == '/'))
+            if (StartsWithSegment(value, pathBase) && MatchesPath(value.AsSpan(pathBase.Length)))
                 return true;
         }
         return false;
     }
+
+    private bool MatchesPath(ReadOnlySpan<char> value)
+    {
+        foreach (var path in _paths)
+        {
+            if (StartsWithSegment(value, path))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool StartsWithSegment(ReadOnlySpan<char> value, string path) =>
+        value.StartsWith(path, StringComparison.OrdinalIgnoreCase) && (value.Length == path.Length || value[path.Length] == '/');
 }

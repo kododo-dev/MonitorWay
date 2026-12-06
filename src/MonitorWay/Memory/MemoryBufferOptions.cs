@@ -62,7 +62,10 @@ public sealed class RetentionPoolOptions
     /// <summary>Maximum approximate memory used by the pool, in bytes.</summary>
     public long? MaxBytes { get; set; }
 
-    /// <summary>Maximum age of entries kept in the pool.</summary>
+    /// <summary>
+    /// How long entries are kept in the pool, counted from when MonitorWay received them, not from their own time: an
+    /// entry sent late or by a host whose clock is off is kept as long as any other.
+    /// </summary>
     public TimeSpan? MaxAge { get; set; }
 
     /// <summary>Sets <see cref="MaxEntries"/>.</summary>

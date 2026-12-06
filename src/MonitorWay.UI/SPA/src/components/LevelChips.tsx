@@ -3,7 +3,7 @@ import Chip from '@mui/material/Chip';
 import Tooltip from '@mui/material/Tooltip';
 import { useTheme } from '@mui/material/styles';
 import { LEVELS, type Level, type Pool, type Stats } from '../api/api.model';
-import { LEVEL_SHORT, levelColor } from '../utils/levels';
+import { levelColor } from '../utils/levels';
 import { formatBytes, formatCount, formatDuration } from '../utils/format';
 import { useI18n } from '../i18n/i18n';
 import type { TranslationKeys } from '../i18n/translations';
@@ -44,40 +44,34 @@ const LevelChips = ({ selected, onToggle, stats }: Props) => {
   const { t } = useI18n();
 
   return (
-    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: { xs: 'nowrap', md: 'wrap' } }}>
       {LEVELS.map(level => {
         const levelStats = stats?.levels.find(l => l.level === level);
         const pool = levelStats && stats ? stats.pools[levelStats.pool] : undefined;
         const active = selected.has(level);
-        const color = levelColor(level, isDark);
         const hint = pool && stats ? retentionHint(pool, stats) : null;
 
         const chip = (
           <Chip
-            size="small"
             onClick={() => onToggle(level)}
+            aria-pressed={active}
             label={
-              <Box component="span" sx={{ display: 'inline-flex', gap: 0.75, alignItems: 'baseline' }}>
-                <Box component="span" sx={{ fontWeight: 700 }}>{LEVEL_SHORT[level]}</Box>
+              <Box component="span" sx={{ display: 'inline-flex', gap: 0.75, alignItems: 'center' }}>
+                <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: levelColor(level, isDark) }} />
+                <Box component="span" sx={{ fontWeight: 500 }}>{t.levels[level]}</Box>
                 {levelStats && <Box component="span">{formatCount(levelStats.count)}</Box>}
-                {hint && <Box component="span" sx={{ opacity: 0.6 }}>· {hint}</Box>}
+                {hint && <Box component="span" sx={{ color: 'text.secondary' }}>· {hint}</Box>}
               </Box>
             }
-            variant={active ? 'filled' : 'outlined'}
-            sx={{
-              borderColor: color,
-              color: active ? (isDark ? '#111' : '#fff') : color,
-              background: active ? color : 'transparent',
-              opacity: active ? 1 : 0.7,
-              '&:hover': { background: active ? color : undefined, opacity: 1 },
-            }}
+            variant="outlined"
+            sx={{ fontSize: '0.8125rem', bgcolor: active ? 'action.selected' : 'transparent', color: active ? 'text.primary' : 'text.secondary', textDecoration: active ? undefined : 'line-through' }}
           />
         );
 
         return pool && stats ? (
           <Tooltip
             key={level}
-            title={<Box sx={{ whiteSpace: 'pre-line' }}>{`${level}\n${retentionLines(pool, level, stats, t).join('\n')}`}</Box>}
+            title={<Box sx={{ whiteSpace: 'pre-line' }}>{`${t.levels[level]}\n${retentionLines(pool, level, stats, t).join('\n')}`}</Box>}
             enterDelay={400}
           >
             {chip}

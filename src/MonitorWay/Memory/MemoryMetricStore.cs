@@ -72,6 +72,15 @@ internal sealed class MemoryMetricStore : IDisposable
 
     private static readonly TimeSpan KeepSeriesFor = Resolutions[^1].Span;
 
+    /// <summary>More bucket bounds than this make a histogram's buckets not kept (its count, sum and range still are).</summary>
+    internal const int MaxBounds = 256;
+
+    /// <summary>
+    /// Instances (replicas) whose running totals are remembered per series; above it the one not heard from longest is
+    /// forgotten, and its next total only sets a new starting point.
+    /// </summary>
+    internal const int MaxInstancesPerSeries = 64;
+
     private readonly object _lock = new();
     private readonly Dictionary<string, InstrumentData> _instruments = [];
     private readonly TimeProvider _time;
@@ -97,15 +106,30 @@ internal sealed class MemoryMetricStore : IDisposable
 
     public DateTimeOffset Now => _time.GetUtcNow();
 
-    /// <summary>Records a measurement of a series.</summary>
     /// <param name="cumulative">
     /// The value is a running total (a counter or histogram of a cumulative reader, as OTLP exporters send by default);
     /// its increase is kept.
     /// </param>
+    /// <param name="instance">
+    /// Which instance of the service reported the value (<c>service.instance.id</c>): replicas send the same series, each
+    /// with its own running total, so the increase is taken per instance.
+    /// </param>
+    /// <param name="start">
+    /// When the running total started (<c>StartTimeUnixNano</c>): a later start is a new process, whose total is all new;
+    /// a point with an earlier one comes from a process already replaced and is left out.
+    /// </param>
+    /// <param name="sent">
+    /// The point's time as the sender gave it, when <paramref name="time"/> was moved to keep it in a period the store has
+    /// (a late point, or a skewed clock). The order of running totals is told by it: a late point given the time of
+    /// receipt would look newer than the last one taken and count again.
+    /// </param>
     public void Record(
         MetricInstrument instrument, KeyValuePair<string, string?>[] attributes, DateTimeOffset time, Measurement value,
-        bool cumulative = false)
+        bool cumulative = false, string? instance = null, DateTimeOffset? start = null, DateTimeOffset? sent = null)
     {
+        // NaN and infinities cannot be shown or serialized, and would spoil every sum they are added to.
+        if (!Sanitize(ref value))
+            return;
         var key = SeriesKey(attributes);
         lock (_lock)
         {
@@ -113,34 +137,66 @@ internal sealed class MemoryMetricStore : IDisposable
                 _instruments[instrument.Key] = data = new InstrumentData(instrument);
             data.LastUpdate = time;
 
+            var histogram = instrument.Kind == MetricKind.Histogram;
             if (!data.Series.TryGetValue(key, out var series))
             {
-                var bytes = SeriesBytes(value.BucketCounts?.Length ?? 0);
+                var bounds = histogram ? value.Bounds : null;
+                var bytes = SeriesBytes(bounds is null ? 0 : bounds.Length + 1);
                 if (data.Series.Count >= MaxSeriesPerInstrument || _totalBytes + bytes > MaxTotalBytes)
                 {
                     data.DroppedSeries++;
                     return;
                 }
-                data.Series[key] = series = new SeriesData(attributes, bytes);
+                data.Series[key] = series = new SeriesData(attributes, bytes) { Bounds = bounds };
                 _totalBytes += bytes;
             }
             series.LastUpdate = time;
 
-            var measured = value.Value;
-            if (cumulative && instrument.Kind == MetricKind.Counter)
+            if (histogram && series.Bounds is null && value.Bounds is { } later)
             {
-                var previous = series.Previous;
-                series.Previous = measured;
-                if (previous is null)
+                // The first points had no buckets: their memory is reserved now, or the buckets are not kept.
+                var extra = SeriesBytes(later.Length + 1) - series.Bytes;
+                if (_totalBytes + extra <= MaxTotalBytes)
+                {
+                    series.Bounds = later;
+                    series.Bytes += extra;
+                    _totalBytes += extra;
+                }
+            }
+            // Counts of other buckets, e.g. from a replica configured differently, would land in the wrong ones.
+            if (histogram && value.BucketCounts is not null && !SameBounds(value.Bounds, series.Bounds))
+                value = value with { Bounds = null, BucketCounts = null };
+
+            Baseline? baseline = null;
+            if (cumulative && instrument.Kind is MetricKind.Counter or MetricKind.Histogram)
+            {
+                baseline = series.BaselineOf(instance ?? "", time, out var forgotten);
+                if (forgotten)
+                    _forgottenInstances++;
+                if (!baseline.Accept(sent ?? time, start, _time.GetUtcNow()))
                     return;
-                // A total lower than before was reset, e.g. by a restart of what reports it.
-                measured = measured >= previous ? measured - previous.Value : measured;
+            }
+            var measured = value.Value;
+            if (baseline is not null && instrument.Kind == MetricKind.Counter)
+            {
+                var previous = baseline.Previous;
+                baseline.Previous = measured;
+                if (previous is null)
+                {
+                    // The first total of a process seen to start after the one before counts from its start.
+                    if (!baseline.Restarted)
+                        return;
+                }
+                else
+                {
+                    // A total lower than before was reset, e.g. by a restart of what reports it.
+                    measured = measured >= previous ? measured - previous.Value : measured;
+                }
             }
 
-            if (instrument.Kind == MetricKind.Histogram)
+            if (histogram)
             {
-                series.Bounds ??= value.Bounds;
-                if (cumulative && Increase(series, ref value) is false)
+                if (baseline is not null && Increase(baseline, ref value) is false)
                     return;
                 measured = value.Value;
             }
@@ -148,8 +204,8 @@ internal sealed class MemoryMetricStore : IDisposable
             var unix = time.ToUnixTimeSeconds();
             foreach (var ring in series.Rings)
             {
-                var bucket = ring.At(unix / ring.Resolution.Seconds, create: true)!;
-                Apply(instrument.Kind, bucket, measured, value, series.Bounds);
+                if (ring.At(unix / ring.Resolution.Seconds, create: true) is { } bucket)
+                    Apply(instrument.Kind, bucket, measured, value, series.Bounds);
             }
         }
     }
@@ -159,12 +215,19 @@ internal sealed class MemoryMetricStore : IDisposable
     /// one; <c>false</c> for the first, which has nothing to compare with. Minimum and maximum of a running total cover the
     /// whole life of the process, so they are dropped.
     /// </summary>
-    private static bool Increase(SeriesData series, ref Measurement value)
+    private static bool Increase(Baseline baseline, ref Measurement value)
     {
-        var previous = series.PreviousHistogram;
-        series.PreviousHistogram = value;
+        var previous = baseline.PreviousHistogram;
+        // The bounds are kept by the series.
+        baseline.PreviousHistogram = value with { Bounds = null };
         if (previous is not { } before)
-            return false;
+        {
+            // The first total of a process seen to start after the one before counts from its start.
+            if (!baseline.Restarted)
+                return false;
+            value = value with { Min = null, Max = null };
+            return true;
+        }
 
         // Fewer measurements than before: the total was reset (the process restarted), so it is all new.
         if (value.Count < before.Count)
@@ -187,6 +250,29 @@ internal sealed class MemoryMetricStore : IDisposable
             Max = null,
             BucketCounts = counts,
         };
+        return true;
+    }
+
+    /// <summary>
+    /// Drops what cannot be kept: a point whose value is not a finite number, a minimum or maximum that is not, and bucket
+    /// bounds that are not finite and increasing, are too many or do not fit the counts.
+    /// </summary>
+    /// <returns><c>false</c> when the point is not kept at all.</returns>
+    internal static bool Sanitize(ref Measurement value)
+    {
+        if (!double.IsFinite(value.Value))
+            return false;
+        if (value.Min is { } min && !double.IsFinite(min) || value.Max is { } max && !double.IsFinite(max))
+            value = value with { Min = null, Max = null };
+        if (value.Bounds is not null || value.BucketCounts is not null)
+        {
+            var valid = value.Bounds is { Length: <= MaxBounds } bounds &&
+                        value.BucketCounts is { } counts && counts.Length == bounds.Length + 1;
+            for (var i = 0; valid && i < value.Bounds!.Length; i++)
+                valid = double.IsFinite(value.Bounds[i]) && (i == 0 || value.Bounds[i] > value.Bounds[i - 1]);
+            if (!valid)
+                value = value with { Bounds = null, BucketCounts = null };
+        }
         return true;
     }
 
@@ -259,15 +345,16 @@ internal sealed class MemoryMetricStore : IDisposable
     /// </summary>
     /// <param name="filter">Which series to include, by their attributes.</param>
     /// <param name="maxGroups">The largest groups are returned; the others are counted.</param>
+    /// <param name="minSeconds">Periods at least this long, when fewer points are enough.</param>
     public MetricTimeline? Aggregate(
         string instrumentKey, DateTimeOffset from, DateTimeOffset to, IReadOnlyList<string> groupBy,
-        Func<KeyValuePair<string, string?>[], bool>? filter = null, int maxGroups = 10)
+        Func<KeyValuePair<string, string?>[], bool>? filter = null, int maxGroups = 10, int minSeconds = 0)
     {
         var now = _time.GetUtcNow();
         if (to > now)
             to = now;
         // "The last hour" asked a moment ago still fits the hour of 10-second periods.
-        var index = Array.FindIndex(Resolutions, r => from >= now - r.Span - TimeSpan.FromSeconds(r.Seconds));
+        var index = Array.FindIndex(Resolutions, r => r.Seconds >= minSeconds && from >= now - r.Span - TimeSpan.FromSeconds(r.Seconds));
         var resolution = Resolutions[index < 0 ? Resolutions.Length - 1 : index];
         if (from < now - resolution.Span)
             from = now - resolution.Span;
@@ -318,6 +405,21 @@ internal sealed class MemoryMetricStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Times an instance's running totals were forgotten because a series had more than <see cref="MaxInstancesPerSeries"/>
+    /// instances reporting it.
+    /// </summary>
+    public long ForgottenInstances
+    {
+        get
+        {
+            lock (_lock)
+                return _forgottenInstances;
+        }
+    }
+
+    private long _forgottenInstances;
+
     public (int Instruments, int Series, long DroppedSeries, long Bytes) GetStats()
     {
         lock (_lock)
@@ -347,7 +449,6 @@ internal sealed class MemoryMetricStore : IDisposable
 
     public void Dispose() => _timer.Dispose();
 
-    /// <summary>Merges a series' bucket into the bucket of its group.</summary>
     private static void Merge(MetricKind kind, MetricBucket into, MetricBucket from, bool sameBounds)
     {
         into.Sum += from.Sum;
@@ -406,7 +507,7 @@ internal sealed class MemoryMetricStore : IDisposable
     };
 
     private static bool SameBounds(double[]? a, double[]? b) =>
-        a is not null && b is not null && a.AsSpan().SequenceEqual(b);
+        a is not null && b is not null && (ReferenceEquals(a, b) || a.AsSpan().SequenceEqual(b));
 
     /// <summary>Memory a series may take once its periods are all filled, reserved when it is created.</summary>
     private static long SeriesBytes(int histogramBuckets)
@@ -429,13 +530,90 @@ internal sealed class MemoryMetricStore : IDisposable
 
     private sealed class SeriesData(KeyValuePair<string, string?>[] attributes, long bytes)
     {
+        private Dictionary<string, Baseline>? _baselines;
+
         public KeyValuePair<string, string?>[] Attributes { get; } = attributes;
-        public long Bytes { get; } = bytes;
+        public long Bytes { get; set; } = bytes;
         public Ring[] Rings { get; } = Resolutions.Select(r => new Ring(r)).ToArray();
         public double[]? Bounds { get; set; }
+        public DateTimeOffset LastUpdate { get; set; }
+
+        /// <summary>The last running total the instance reported for the series.</summary>
+        /// <param name="forgotten">Whether another instance's totals were forgotten to make room.</param>
+        public Baseline BaselineOf(string instance, DateTimeOffset time, out bool forgotten)
+        {
+            forgotten = false;
+            _baselines ??= new Dictionary<string, Baseline>(StringComparer.Ordinal);
+            if (!_baselines.TryGetValue(instance, out var baseline))
+            {
+                if (_baselines.Count >= MaxInstancesPerSeries)
+                {
+                    _baselines.Remove(_baselines.MinBy(b => b.Value.LastUpdate).Key);
+                    forgotten = true;
+                }
+                _baselines[instance] = baseline = new Baseline();
+            }
+            baseline.LastUpdate = time;
+            return baseline;
+        }
+    }
+
+    private sealed class Baseline
+    {
         public double? Previous { get; set; }
         public Measurement? PreviousHistogram { get; set; }
         public DateTimeOffset LastUpdate { get; set; }
+
+        /// <summary>Start of the running total followed, when the sender gives it.</summary>
+        private DateTimeOffset? _start;
+
+        /// <summary>Time of the last point taken, as sent.</summary>
+        private DateTimeOffset? _time;
+
+        /// <summary>Whether the point being taken is the first of a process that started after the one followed before.</summary>
+        public bool Restarted { get; private set; }
+
+        /// <summary>
+        /// How far ahead of the time of receipt a sender's clock may be before the time of a point is taken as wrong: the
+        /// period of the finest resolution.
+        /// </summary>
+        private static readonly TimeSpan ClockTolerance = TimeSpan.FromSeconds(Resolutions[0].Seconds);
+
+        /// <summary>
+        /// Whether a point belongs after the ones taken: one of a process that started earlier than the one followed, or
+        /// one not later than the last taken (sent again, or out of order), would count its increase twice or as a reset.
+        /// A point back in the present after one taken from a clock ahead of the time of receipt (corrected since, e.g. by
+        /// NTP) is not compared with that one: it is a new starting point, taken without an increase, so a single wrong
+        /// time does not hold back every later point of the process.
+        /// </summary>
+        /// <param name="received">When the store received the point.</param>
+        public bool Accept(DateTimeOffset time, DateTimeOffset? start, DateTimeOffset received)
+        {
+            Restarted = false;
+            if (start is { } s && _start is { } followed && s != followed)
+            {
+                if (s < followed)
+                    return false;
+                // A new process: its total counts from its own start, not from the last one of the process before. One
+                // that started before the last point taken is another replica, not told apart: its total is a new
+                // starting point, and the replica that started earlier is no longer followed.
+                Previous = null;
+                PreviousHistogram = null;
+                Restarted = _time is not { } last || s >= last;
+            }
+            else if (_time is { } last && time <= last)
+            {
+                var future = received + ClockTolerance;
+                // A point sent again from a clock still ahead is in the future too, and is left out as before.
+                if (last <= future || time > future)
+                    return false;
+                Previous = null;
+                PreviousHistogram = null;
+            }
+            _start = start ?? _start;
+            _time = time;
+            return true;
+        }
     }
 
     private sealed class Ring(Resolution resolution)
@@ -444,7 +622,10 @@ internal sealed class MemoryMetricStore : IDisposable
 
         public Resolution Resolution { get; } = resolution;
 
-        /// <summary>The bucket of the period, or <c>null</c> when it has no data (and <paramref name="create"/> is not set).</summary>
+        /// <summary>
+        /// The bucket of the period, or <c>null</c> when it has no data (and <paramref name="create"/> is not set) or the
+        /// slot already holds a later period.
+        /// </summary>
         public MetricBucket? At(long index, bool create)
         {
             if (_buckets is null)
@@ -457,7 +638,7 @@ internal sealed class MemoryMetricStore : IDisposable
             var bucket = _buckets[slot];
             if (bucket?.Index == index)
                 return bucket;
-            if (!create)
+            if (!create || bucket?.Index > index)
                 return null;
             // An older period in the slot is overwritten.
             bucket ??= _buckets[slot] = new MetricBucket();

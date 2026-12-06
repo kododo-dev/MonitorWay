@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SpanInfo } from '../api/api.model';
-import { axisTicks, formatMs, visibleRows, waterfall } from './traces';
+import { axisTicks, formatMs, mergeNewest, readNewest, visibleRows, waterfall } from './traces';
 
 const span = (spanId: string, parentSpanId: string | null, offsetMs: number): SpanInfo => ({
   spanId, parentSpanId, offsetMs, name: spanId, kind: 'Internal', start: '', durationMs: 1, status: 'Unset',
@@ -42,5 +42,37 @@ describe('axisTicks', () => {
   it('uses a round step', () => {
     expect(axisTicks(1000)).toEqual([0, 200, 400, 600, 800, 1000]);
     expect(axisTicks(37)).toEqual([0, 10, 20, 30]);
+  });
+});
+
+describe('readNewest', () => {
+  const row = (id: number, traceId = `t${id}`) => ({ id, traceId });
+  // Stored ids 1..250, newest first, in pages of 100.
+  const pages = (before?: number) => {
+    const top = (before ?? 251) - 1;
+    const traces = Array.from({ length: Math.min(100, top) }, (_, i) => row(top - i));
+    return Promise.resolve({ traces, hasMore: traces.length > 0 && traces[traces.length - 1].id > 1 });
+  };
+
+  it('reads back to the newest row shown', async () => {
+    const { fresh, gap } = await readNewest(pages, 120, 5);
+    expect(fresh.map(r => r.id)).toEqual(Array.from({ length: 130 }, (_, i) => 250 - i));
+    expect(gap).toBe(false);
+  });
+
+  it('tells when more were stored than it reads', async () => {
+    const { fresh, gap } = await readNewest(pages, 10, 2);
+    expect(fresh).toHaveLength(200);
+    expect(gap).toBe(true);
+  });
+
+  it('reads one page when everything is new', async () => {
+    const { fresh, gap } = await readNewest(pages, -1, 1);
+    expect(fresh).toHaveLength(100);
+    expect(gap).toBe(true);
+  });
+
+  it('merges a trace stored again under a new id', () => {
+    expect(mergeNewest([row(5, 'a'), row(4, 'b')], [row(6, 'b')]).map(r => r.traceId)).toEqual(['b', 'a']);
   });
 });

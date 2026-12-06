@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Kododo.MonitorWay.Memory;
 using Kododo.MonitorWay.UI;
+using Kododo.MonitorWay.UI.API;
 using Kododo.Way.Shell;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -112,6 +114,25 @@ public class ErrorApiTests
 
         response.EnsureSuccessStatusCode();
         Assert.Equal("null", await response.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("GetError")]
+    [InlineData("GetTrace")]
+    [InlineData("GetMetricSeries")]
+    public async Task WithoutAnId_IsABadRequest_AndTheHandlerFindsNothing(string request)
+    {
+        await using var app = await StartAsync();
+
+        var response = await app.GetTestClient().PostAsJsonAsync($"/monitor/api/{request}", new { });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(await new GetErrorHandler(app.Services.GetRequiredService<MemoryErrorStore>())
+            .HandleAsync(new GetError(null!), CancellationToken.None));
+        Assert.Null(await new GetTraceHandler(app.Services.GetRequiredService<MemoryTraceStore>())
+            .HandleAsync(new GetTrace(null!), CancellationToken.None));
+        Assert.Null(await new GetMetricSeriesHandler(app.Services.GetRequiredService<MemoryMetricStore>())
+            .HandleAsync(new GetMetricSeries(null!), CancellationToken.None));
     }
 
     private static void Charge() => throw new TimeoutException("PayU did not answer within 10 seconds.");

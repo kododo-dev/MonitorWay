@@ -81,12 +81,13 @@ internal sealed class OtlpIngest(
         foreach (var resourceMetrics in request.ResourceMetrics)
         {
             var service = ServiceName(resourceMetrics.Resource);
+            var instance = InstanceId(resourceMetrics.Resource);
             services.Seen(service, ServiceDirectory.Metrics);
             foreach (var scopeMetrics in resourceMetrics.ScopeMetrics)
             {
                 var meter = NullIfEmpty(scopeMetrics.Scope?.Name) ?? service;
                 foreach (var metric in scopeMetrics.Metrics)
-                    kept += Metric(metric, meter, service);
+                    kept += Metric(metric, meter, service, instance);
             }
         }
         return kept;
@@ -166,7 +167,11 @@ internal sealed class OtlpIngest(
         return true;
     }
 
-    private int Metric(ProtoMetrics.Metric metric, string meter, string service)
+    /// <param name="instance">
+    /// The replica that sent the metric: its running totals are told apart from those of the other replicas, which report
+    /// the same series.
+    /// </param>
+    private int Metric(ProtoMetrics.Metric metric, string meter, string service, string? instance)
     {
         var unit = NullIfEmpty(metric.Unit);
         var description = NullIfEmpty(metric.Description);
@@ -179,7 +184,8 @@ internal sealed class OtlpIngest(
                 var cumulative = sum.AggregationTemporality == ProtoMetrics.AggregationTemporality.Cumulative;
                 foreach (var point in sum.DataPoints)
                 {
-                    metrics.Record(instrument, Series(point.Attributes, service), Time(point.TimeUnixNano), new Measurement(Value(point)), cumulative);
+                    metrics.Record(instrument, Series(point.Attributes, service), PointTime(point.TimeUnixNano), new Measurement(Value(point)), cumulative, instance,
+                        SenderTime(point.StartTimeUnixNano), SenderTime(point.TimeUnixNano));
                     kept++;
                 }
                 break;
@@ -187,7 +193,7 @@ internal sealed class OtlpIngest(
                 var gauge = new MetricInstrument(meter, metric.Name, unit, description, MetricKind.Gauge);
                 foreach (var point in metric.Gauge.DataPoints)
                 {
-                    metrics.Record(gauge, Series(point.Attributes, service), Time(point.TimeUnixNano), new Measurement(Value(point)));
+                    metrics.Record(gauge, Series(point.Attributes, service), PointTime(point.TimeUnixNano), new Measurement(Value(point)));
                     kept++;
                 }
                 break;
@@ -199,9 +205,10 @@ internal sealed class OtlpIngest(
                     var bounds = point.ExplicitBounds.ToArray();
                     var counts = point.BucketCounts.Select(c => (long)c).ToArray();
                     var valid = counts.Length == bounds.Length + 1;
-                    metrics.Record(histogram, Series(point.Attributes, service), Time(point.TimeUnixNano), new Measurement(
+                    metrics.Record(histogram, Series(point.Attributes, service), PointTime(point.TimeUnixNano), new Measurement(
                         point.HasSum ? point.Sum : 0, (long)point.Count, point.HasMin ? point.Min : null, point.HasMax ? point.Max : null,
-                        valid ? bounds : null, valid ? counts : null), cumulativeHistogram);
+                        valid ? bounds : null, valid ? counts : null), cumulativeHistogram, instance, SenderTime(point.StartTimeUnixNano),
+                        SenderTime(point.TimeUnixNano));
                     kept++;
                 }
                 break;
@@ -254,6 +261,21 @@ internal sealed class OtlpIngest(
             ? text
             : UnknownService;
 
+    /// <summary>
+    /// The replica that sent the data: <c>service.instance.id</c>, or, without it, the host and process id, so replicas
+    /// that only name their host still keep their running totals apart.
+    /// </summary>
+    internal static string? InstanceId(Resource? resource)
+    {
+        string? Attribute(string key) =>
+            resource?.Attributes.FirstOrDefault(a => a.Key == key) is { } attribute ? NullIfEmpty(Text(attribute.Value)) : null;
+        if (Attribute("service.instance.id") is { } id)
+            return id;
+        var host = Attribute("host.name");
+        var process = Attribute("process.pid");
+        return host is null && process is null ? null : $"{host}/{process}";
+    }
+
     private static KeyValuePair<string, string?>[] Attributes(RepeatedField<KeyValue> attributes)
     {
         var result = new KeyValuePair<string, string?>[attributes.Count];
@@ -274,6 +296,27 @@ internal sealed class OtlpIngest(
         AnyValue.ValueOneofCase.BytesValue => value.BytesValue.ToBase64(),
         _ => null,
     };
+
+    /// <summary>
+    /// The period a data point is kept in. A missing time, a time ahead of the receiver or one in a period older than the
+    /// finest resolution keeps would land in the wrong period of the store (a sender with a skewed clock), so those take the
+    /// time of receipt. Only the period: whether a running total comes after the one before is told by the time as sent
+    /// (<see cref="SenderTime"/>), as a late point would otherwise look newer than the last one taken.
+    /// </summary>
+    internal DateTimeOffset PointTime(ulong unixNanos) => PointTime(unixNanos, time.GetUtcNow());
+
+    internal static DateTimeOffset PointTime(ulong unixNanos, DateTimeOffset now)
+    {
+        if (unixNanos == 0)
+            return now;
+        var point = Time(unixNanos);
+        var finest = MemoryMetricStore.Resolutions[0];
+        var periodsBack = now.ToUnixTimeSeconds() / finest.Seconds - point.ToUnixTimeSeconds() / finest.Seconds;
+        return point > now || periodsBack >= finest.Buckets ? now : point;
+    }
+
+    /// <summary>A time as the sender gave it, such as when a running total started; <c>null</c> when it is not given.</summary>
+    private static DateTimeOffset? SenderTime(ulong unixNanos) => unixNanos == 0 ? null : Time(unixNanos);
 
     private static DateTimeOffset Time(ulong unixNanos) =>
         DateTimeOffset.UnixEpoch.AddTicks((long)(unixNanos / 100));

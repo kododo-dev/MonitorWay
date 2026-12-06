@@ -316,6 +316,12 @@ export interface MetricSeries {
   series: number;
 }
 
+/** A short line of the last hour for the list of metrics, oldest first. */
+export interface MetricTrend {
+  key: string;
+  values: (number | null)[];
+}
+
 export interface MetricSeriesPage {
   key: string;
   name: string;

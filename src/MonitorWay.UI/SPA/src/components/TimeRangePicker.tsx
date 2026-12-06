@@ -62,9 +62,11 @@ const TimeRangePicker = ({ value, onChange, onJump }: Props) => {
       <Button
         key={preset ?? 'all'}
         size="small"
-        variant={selected ? 'contained' : 'text'}
+        variant="text"
+        color={selected ? 'primary' : 'inherit'}
+        aria-pressed={selected}
         onClick={() => choose(preset ? { preset } : {})}
-        sx={{ justifyContent: 'flex-start', textTransform: 'none', fontSize: '0.8rem' }}
+        sx={{ justifyContent: 'flex-start', fontWeight: selected ? 600 : 400, bgcolor: selected ? 'action.selected' : undefined }}
       >
         {preset ? t.timePresets[preset] : t.timeAll}
       </Button>
@@ -75,18 +77,18 @@ const TimeRangePicker = ({ value, onChange, onJump }: Props) => {
     size: 'small' as const,
     type: 'datetime-local',
     slotProps: { inputLabel: { shrink: true } },
-    sx: { '& input': { fontSize: '0.8rem' } },
+    sx: { '& input': { fontSize: '0.875rem' } },
   };
 
   return (
     <>
       <Button
         size="small"
-        variant={active ? 'contained' : 'outlined'}
+        variant="outlined"
         color={active ? 'primary' : 'inherit'}
-        startIcon={<AccessTimeIcon sx={{ fontSize: 16 }} />}
+        startIcon={<AccessTimeIcon />}
         onClick={e => open(e.currentTarget)}
-        sx={{ textTransform: 'none', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+        sx={{ whiteSpace: 'nowrap', flexShrink: 0, bgcolor: 'background.paper' }}
       >
         {label}
       </Button>
@@ -101,7 +103,7 @@ const TimeRangePicker = ({ value, onChange, onJump }: Props) => {
           {TIME_PRESETS.map(presetButton)}
 
           <Divider sx={{ my: 1 }} />
-          <Typography sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>{t.timeCustom}</Typography>
+          <Typography sx={{ fontSize: '0.8125rem', color: 'text.secondary' }}>{t.timeCustom}</Typography>
           <TextField {...fieldProps} label={t.timeFrom} value={from} onChange={e => setFrom(e.target.value)} />
           <TextField {...fieldProps} label={t.timeTo} value={to} onChange={e => setTo(e.target.value)} />
           <Button
@@ -109,13 +111,13 @@ const TimeRangePicker = ({ value, onChange, onJump }: Props) => {
             variant="outlined"
             disabled={!from && !to}
             onClick={() => choose({ from: fromLocalInput(from), to: fromLocalInput(to) })}
-            sx={{ textTransform: 'none' }}
+           
           >
             {t.timeApply}
           </Button>
 
           <Divider sx={{ my: 1 }} />
-          <Typography sx={{ fontSize: '0.75rem', color: 'text.secondary' }}>{t.timeJumpHint}</Typography>
+          <Typography sx={{ fontSize: '0.8125rem', color: 'text.secondary' }}>{t.timeJumpHint}</Typography>
           <Box sx={{ display: 'flex', gap: 1 }}>
             <TextField {...fieldProps} label={t.timeJump} value={jump} onChange={e => setJump(e.target.value)} sx={{ ...fieldProps.sx, flex: 1 }} />
             <Button
@@ -126,7 +128,7 @@ const TimeRangePicker = ({ value, onChange, onJump }: Props) => {
                 onJump(fromLocalInput(jump)!);
                 setAnchor(null);
               }}
-              sx={{ textTransform: 'none' }}
+             
             >
               {t.timeGo}
             </Button>

@@ -11,19 +11,16 @@ const RangeButtons = ({ value, onChange }: { value: TimeRange; onChange: (range:
   if (!value.preset && value.from && value.to) {
     return (
       <Chip
-        size="small"
-        color="primary"
         variant="outlined"
         label={t.selectedRange(formatRowTime(value.from).slice(0, 14), formatRowTime(value.to).slice(0, 14))}
         onDelete={() => onChange({ preset: '1h' })}
-        sx={{ fontSize: '0.72rem' }}
       />
     );
   }
   return (
-    <ToggleButtonGroup size="small" exclusive value={value.preset} onChange={(_, preset: TimePreset | null) => preset && onChange({ preset })}>
+    <ToggleButtonGroup size="small" exclusive aria-label={t.timeCustom} sx={{ bgcolor: 'background.paper' }} value={value.preset} onChange={(_, preset: TimePreset | null) => preset && onChange({ preset })}>
       {TIME_PRESETS.map(preset => (
-        <ToggleButton key={preset} value={preset} sx={{ py: 0.2, px: 1, fontSize: '0.72rem', textTransform: 'none' }}>
+        <ToggleButton key={preset} value={preset} sx={{ px: 1.25, whiteSpace: 'nowrap' }}>
           {preset}
         </ToggleButton>
       ))}

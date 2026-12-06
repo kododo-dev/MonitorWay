@@ -51,7 +51,7 @@ internal sealed class GetTraceHandler(MemoryTraceStore store) : IRequestHandler<
 {
     public Task<TraceDetail?> HandleAsync(GetTrace request, CancellationToken cancellationToken)
     {
-        var trace = store.Find(request.TraceId.Trim().ToLowerInvariant());
+        var trace = request.TraceId is { } traceId ? store.Find(traceId.Trim().ToLowerInvariant()) : null;
         return Task.FromResult(trace is null ? null : TraceDetail.From(trace));
     }
 }

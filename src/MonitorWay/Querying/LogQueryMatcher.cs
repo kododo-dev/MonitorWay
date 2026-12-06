@@ -43,7 +43,16 @@ internal sealed class LogQueryMatcher
                 var options = RegexOptions.NonBacktracking | RegexOptions.CultureInvariant;
                 if (!query.CaseSensitive)
                     options |= RegexOptions.IgnoreCase;
-                _regex = new Regex(query.Text, options, RegexTimeout);
+                try
+                {
+                    _regex = new Regex(query.Text, options, RegexTimeout);
+                }
+                catch (NotSupportedException e)
+                {
+                    // Lookarounds, backreferences and some very large repetitions need backtracking. Callers report an
+                    // ArgumentException as an invalid query, as they do for a pattern that does not parse.
+                    throw new ArgumentException($"The regular expression cannot be used: {e.Message}", e);
+                }
             }
             else
             {

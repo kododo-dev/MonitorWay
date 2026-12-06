@@ -27,6 +27,57 @@ internal sealed class GetMetricsHandler(MemoryMetricStore store) : IRequestHandl
             MetricStats.For(i.Instrument.Kind).ToArray())).ToArray());
 }
 
+/// <param name="Values">Oldest first; <c>null</c> where there is no data.</param>
+internal sealed record MetricTrend(string Key, double?[] Values);
+
+/// <summary>
+/// A short line per instrument for the list of metrics: the last hour in 30 points, of the count for histograms and of
+/// the default statistic for the rest. Only for the panel, not for the MCP tools.
+/// </summary>
+internal sealed record GetMetricTrends(string? Service = null) : IRequest<MetricTrend[]>;
+
+internal sealed class GetMetricTrendsHandler(MemoryMetricStore store) : IRequestHandler<GetMetricTrends, MetricTrend[]>
+{
+    private const int Points = 30;
+
+    public Task<MetricTrend[]> HandleAsync(GetMetricTrends request, CancellationToken cancellationToken)
+    {
+        var to = store.Now;
+        var from = to.AddHours(-1);
+        Func<KeyValuePair<string, string?>[], bool>? filter = request.Service is { Length: > 0 } service
+            ? attributes => attributes.Any(a => a.Key == "service.name" && a.Value == service)
+            : null;
+        var result = new List<MetricTrend>();
+        foreach (var item in store.List())
+        {
+            var kind = item.Instrument.Kind;
+            var stat = kind == MetricKind.Histogram ? "count" : MetricStats.For(kind)[0];
+            var timeline = store.Aggregate(item.Instrument.Key, from, to, [], filter, minSeconds: 60);
+            if (timeline?.Groups.FirstOrDefault() is not { } group)
+            {
+                result.Add(new MetricTrend(item.Instrument.Key, []));
+                continue;
+            }
+            var seconds = timeline.Resolution.Seconds;
+            var values = group.Buckets.Select(b => MetricStats.Value(kind, stat, b, seconds, timeline.Bounds)).ToArray();
+            // Counts and sums add up within a point; the rest is the average of the periods that have data.
+            var adds = stat is "count" or "sum";
+            var size = Math.Max(1, (int)Math.Ceiling(values.Length / (double)Points));
+            var points = values.Chunk(size).Select(chunk =>
+            {
+                var known = chunk.Where(v => v.HasValue).Select(v => v!.Value).ToArray();
+                if (known.Length == 0)
+                    return null;
+                // Finite values can still add up to an infinity, which JSON cannot write.
+                var point = adds ? known.Sum() : known.Average();
+                return double.IsFinite(point) ? point : (double?)null;
+            }).ToArray();
+            result.Add(new MetricTrend(item.Instrument.Key, points));
+        }
+        return Task.FromResult(result.ToArray());
+    }
+}
+
 internal sealed record AttributeFilter(string Key, string? Value);
 
 /// <param name="Values">One per period; <c>null</c> where there is no data.</param>
@@ -58,7 +109,7 @@ internal sealed class GetMetricSeriesHandler(MemoryMetricStore store) : IRequest
 
     public Task<MetricSeriesPage?> HandleAsync(GetMetricSeries request, CancellationToken cancellationToken)
     {
-        if (store.FindInstrument(request.Key) is not { } instrument)
+        if (request.Key is not { } key || store.FindInstrument(key) is not { } instrument)
             return Task.FromResult<MetricSeriesPage?>(null);
 
         var stats = MetricStats.For(instrument.Kind);
@@ -180,8 +231,13 @@ internal sealed class GetServiceOverviewHandler(MemoryMetricStore store) : IRequ
     }
 }
 
+/// <param name="ForgottenInstances">
+/// Times the running totals of an instance were forgotten because a series had more instances than are remembered; the
+/// next total of such an instance only sets a new starting point.
+/// </param>
 internal sealed record MetricStatsDto(
-    bool Exported, int Instruments, int Series, long DroppedSeries, long Bytes, long MaxTotalBytes, double ExportIntervalSeconds);
+    bool Exported, int Instruments, int Series, long DroppedSeries, long Bytes, long MaxTotalBytes, double ExportIntervalSeconds,
+    long ForgottenInstances = 0);
 
 [Description("Tells whether metrics are collected, how many instruments and series are kept and how many series were dropped over the limits.")]
 internal sealed record GetMetricStats : IRequest<MetricStatsDto>;
@@ -192,6 +248,7 @@ internal sealed class GetMetricStatsHandler(MemoryMetricStore store) : IRequestH
     {
         var (instruments, series, dropped, bytes) = store.GetStats();
         return Task.FromResult(new MetricStatsDto(
-            store.IsExportedTo, instruments, series, dropped, bytes, store.MaxTotalBytes, store.ExportInterval.TotalSeconds));
+            store.IsExportedTo, instruments, series, dropped, bytes, store.MaxTotalBytes, store.ExportInterval.TotalSeconds,
+            store.ForgottenInstances));
     }
 }

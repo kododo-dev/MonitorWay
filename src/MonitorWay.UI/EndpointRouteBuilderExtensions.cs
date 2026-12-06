@@ -3,6 +3,7 @@ using Kododo.MonitorWay.UI.API;
 using Kododo.Reiho.AspNetCore.API;
 using Kododo.Way.Shell;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -47,15 +48,30 @@ public static class EndpointRouteBuilderExtensions
         /// </example>
         public RouteGroupBuilder UseMonitorWay(string path = "/monitor")
         {
+            IgnoredRequests? ignored = null;
             if (endpoints.ServiceProvider.GetService<MonitorWayUiOptions>()?.CaptureOwnRequests != true &&
-                endpoints.ServiceProvider.GetService<IgnoredRequests>() is { } ignored)
+                endpoints.ServiceProvider.GetService<IgnoredRequests>() is { } ignoredRequests)
             {
+                ignored = ignoredRequests;
                 ignored.Add(path);
                 // The shell's scripts and styles, loaded with every page of the UI.
                 ignored.Add(endpoints.ServiceProvider.GetService<IOptions<ShellOptions>>()?.Value.AssetsPath ?? "/_way-shell");
             }
 
             var monitorwayEndpoints = endpoints.MapWay(Module, path);
+            if (ignored is not null)
+            {
+                // Paths in the request scope and in spans include the path base (UsePathBase, a proxy's prefix), known
+                // only from the requests themselves. The UI calls its API every few seconds, so it is learned at once.
+                // Added after MapWay's own filter, so it runs inside it: only requests allowed to use the UI (past the
+                // authorization middleware and the shell's protection) teach a path base, which a forwarded prefix of
+                // anyone else's request could otherwise push out.
+                monitorwayEndpoints.AddEndpointFilter((context, next) =>
+                {
+                    ignored.AddPathBase(context.HttpContext.Request.PathBase.Value);
+                    return next(context);
+                });
+            }
             var api = monitorwayEndpoints.MapGroup("/api");
             api.MapRequests(typeof(EndpointRouteBuilderExtensions).Assembly);
             // Mapped as a Delegate, not a RequestDelegate: endpoint filters, such as the shell's protection, only run for

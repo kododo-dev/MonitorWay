@@ -36,7 +36,13 @@ internal sealed class FileLogSource : ILogSource
     private int _updating;
     private volatile bool _opened;
     private volatile ILogFormat? _format;
-    private string? _error;
+    private volatile string? _error;
+
+    /// <summary>What the file was when it was found not to be a log; when it changes, the format is detected again.</summary>
+    private volatile Failure? _failure;
+
+    /// <summary>Bytes from the start of a failed file compared to tell whether it was replaced.</summary>
+    private const int FailureHeadSize = 1024;
 
     public FileLogSource(string path, string name, FileSourceOptions? options = null, string? group = null)
     {
@@ -78,7 +84,8 @@ internal sealed class FileLogSource : ILogSource
     /// </summary>
     public void Refresh()
     {
-        if (_opened && _error is null && Interlocked.CompareExchange(ref _updating, 1, 0) == 0)
+        // Also when the file was found not to be a log: the update looks whether it changed since.
+        if (_opened && Interlocked.CompareExchange(ref _updating, 1, 0) == 0)
             _ = Task.Run(() => UpdateIndex(CancellationToken.None));
     }
 
@@ -576,18 +583,56 @@ private bool BudgetSpent(long scanned, long started) =>
         }
     }
 
-    /// <summary>Detects the format from the start of the file once; until the file has a complete line there is none.</summary>
+    /// <summary>
+    /// Detects the format from the start of the file once; until the file has a complete line there is none. A file
+    /// found not to be a log is looked at again when what the detection saw may have changed: its start (it was
+    /// replaced), or its length passing the sample (more of it to look at); not as it merely grows, which a binary file
+    /// written to would make happen on every refresh. Its error stays until a detection succeeds.
+    /// </summary>
     private ILogFormat? FormatOf(SafeFileHandle file)
     {
-        if (_format is not null || _error is not null)
-            return _format;
+        if (_format is { } known)
+            return known;
+        // A read and the background update may both get here first; one detection is enough.
+        lock (_detectLock)
+        {
+            if (_format is { } detected)
+                return detected;
+            if (_error is not null && (_failure is not { } failure || !failure.Changed(file)))
+                return null;
 
-        var sample = new byte[SampleSize];
-        var read = RandomAccess.Read(file, sample, 0);
-        var format = FormatDetector.Detect(sample.AsSpan(0, read), _options, out var error, DateOfFile());
-        _error = error;
-        _format = format;
-        return format;
+            var sample = new byte[SampleSize];
+            var read = RandomAccess.Read(file, sample, 0);
+            _detections++;
+            var format = FormatDetector.Detect(sample.AsSpan(0, read), _options, out var error, DateOfFile());
+            if (error is not null)
+                _failure = new Failure(RandomAccess.GetLength(file), sample.AsSpan(0, Math.Min(read, FailureHeadSize)).ToArray());
+            _format = format;
+            _error = error;
+            return format;
+        }
+    }
+
+    private readonly object _detectLock = new();
+
+    /// <summary>How many times the format was detected; for tests.</summary>
+    internal int Detections => Volatile.Read(ref _detections);
+
+    private int _detections;
+
+    private sealed record Failure(long Length, byte[] Head)
+    {
+        public bool Changed(SafeFileHandle file)
+        {
+            var length = RandomAccess.GetLength(file);
+            // Shorter: truncated or replaced. Past the sample: the detection sees more than it did.
+            if (length < Length || Length < SampleSize && length >= SampleSize)
+                return true;
+            // What was there then; bytes written after it are growth.
+            Span<byte> head = stackalloc byte[Head.Length];
+            var read = RandomAccess.Read(file, head, 0);
+            return read < Head.Length || !head.SequenceEqual(Head);
+        }
     }
 
     private static readonly System.Text.RegularExpressions.Regex DateInName =

@@ -128,6 +128,67 @@ public class MergedApiTests
         Assert.Equal(("Order 9 handled", "b.clef"), (second.Message, second.Member));
     }
 
+    [Fact]
+    public async Task Stream_ResumesEveryMemberFromLastEventId()
+    {
+        using var dir = new ClefFile("a.clef");
+        File.WriteAllText(dir.Path, Lines(0));
+        var b = Path.Combine(dir.Directory, "b.clef");
+        File.WriteAllText(b, Lines(1));
+        await using var app = await StartAsync(dir.Directory);
+        var id = await MergedIdAsync(app);
+        var url = $"/monitor/api/stream?source={Uri.EscapeDataString(id)}";
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        string lastEventId;
+        using (var response = await app.GetTestClient().GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellation.Token))
+        using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cancellation.Token)))
+        {
+            File.AppendAllText(dir.Path, Lines(10));
+            await NextEntryAsync(reader, cancellation.Token);
+            lastEventId = await NextIdAsync(reader, cancellation.Token);
+        }
+        Assert.StartsWith("m", lastEventId);
+
+        // While disconnected, both members get entries; the stream opened again sends only those.
+        File.AppendAllText(b, Lines(11));
+        File.AppendAllText(dir.Path, Lines(12));
+        using var again = new HttpRequestMessage(HttpMethod.Get, url);
+        again.Headers.Add("Last-Event-ID", lastEventId);
+        using var resumed = await app.GetTestClient().SendAsync(again, HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
+        using var resumedReader = new StreamReader(await resumed.Content.ReadAsStreamAsync(cancellation.Token));
+        Assert.Equal("Order 11 handled", (await NextEntryAsync(resumedReader, cancellation.Token)).Message);
+        Assert.Equal("Order 12 handled", (await NextEntryAsync(resumedReader, cancellation.Token)).Message);
+    }
+
+    [Fact]
+    public async Task Stream_WithLastEventIdOfAnotherVersion_Resets()
+    {
+        using var dir = new ClefFile("a.clef");
+        File.WriteAllText(dir.Path, Lines(0));
+        File.WriteAllText(Path.Combine(dir.Directory, "b.clef"), Lines(1));
+        await using var app = await StartAsync(dir.Directory);
+        var id = await MergedIdAsync(app);
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/monitor/api/stream?source={Uri.EscapeDataString(id)}");
+        request.Headers.Add("Last-Event-ID", "m1:0,0");
+        using var response = await app.GetTestClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token);
+        var body = await response.Content.ReadAsStringAsync(cancellation.Token);
+
+        Assert.StartsWith("event: reset", body);
+    }
+
+    private static async Task<string> NextIdAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (line.StartsWith("id: ", StringComparison.Ordinal))
+                return line["id: ".Length..];
+        }
+        throw new EndOfStreamException();
+    }
+
     private static string Lines(params int[] orders) => string.Concat(orders.Select(i => ClefFile.Line(i) + "\n"));
 
     private static async Task<EntryRowDto> NextEntryAsync(StreamReader reader, CancellationToken cancellationToken)

@@ -3,24 +3,18 @@ import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
-import InputAdornment from '@mui/material/InputAdornment';
-import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
-import BugReportOutlinedIcon from '@mui/icons-material/BugReportOutlined';
 import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import FilterAltOutlinedIcon from '@mui/icons-material/FilterAltOutlined';
 import FilterAltOffOutlinedIcon from '@mui/icons-material/FilterAltOffOutlined';
-import HelpOutlineIcon from '@mui/icons-material/HelpOutlineOutlined';
-import PauseIcon from '@mui/icons-material/Pause';
-import PlayArrowIcon from '@mui/icons-material/PlayArrow';
-import SearchIcon from '@mui/icons-material/Search';
 import { useTheme } from '@mui/material/styles';
-import { PageHeader } from '@kododo-dev/way-shell';
+import { EmptyState } from '@kododo-dev/way-shell';
+import { cardSx } from '../utils/card';
 import { useI18n } from '../i18n/i18n';
 import { fetchSources } from '../api/api';
 import { LEVELS, type EntryRow, type Level, type Query, type Source } from '../api/api.model';
@@ -28,13 +22,15 @@ import { useLogs, type Anchor } from '../hooks/useLogs';
 import { useStats } from '../hooks/useStats';
 import { useOverview } from '../hooks/useOverview';
 import LogList, { type RowAction, type VisibleRange } from '../components/LogList';
+import Header from '../components/Header';
 import EntryDetails from '../components/EntryDetails';
 import LevelChips from '../components/LevelChips';
 import CategoryPicker from '../components/CategoryPicker';
 import OverviewBar from '../components/OverviewBar';
 import SourcePicker from '../components/SourcePicker';
 import TimeRangePicker from '../components/TimeRangePicker';
-import SearchHelp from '../components/SearchHelp';
+import LiveButton from '../components/LiveButton';
+import SearchInput from '../components/SearchInput';
 import ServicePicker from '../components/ServicePicker';
 import { useServices } from '../hooks/useServices';
 import { resolveRange, type TimeRange } from '../utils/timeRange';
@@ -206,7 +202,6 @@ const LogsPage = () => {
 
   const closeDetails = useCallback(() => setSelectedId(null), []);
   const backToLatest = useCallback(() => setView(LATEST), []);
-  const border = theme.palette.divider;
   const error = sourceError ?? logs.error;
   const exceptionsOnly = !regex && hasToken(text, EXCEPTIONS_TOKEN);
 
@@ -217,57 +212,21 @@ const LogsPage = () => {
       : filtered && view.kind !== 'context' ? t.noMatches : t.noEntries;
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: theme.palette.background.default, fontFamily: theme.typography.fontFamily }}>
-      {/* The shell's header bar: the menu button on narrow screens and the title, with the search and live in it. */}
-      <PageHeader title={t.logs}>
-        <TextField
-          size="small"
-          value={text}
-          onChange={e => setText(e.target.value)}
-          placeholder={t.searchPlaceholder}
-          sx={{ flex: 1, minWidth: 160, mx: compact ? 0 : 1 }}
-          slotProps={{
-            input: {
-              startAdornment: <InputAdornment position="start"><SearchIcon sx={{ fontSize: 18 }} /></InputAdornment>,
-              endAdornment: (
-                <InputAdornment position="end" sx={{ gap: 0.5 }}>
-                  <Tooltip title={<SearchHelp rows={t.searchHelp} />} placement="bottom-end">
-                    <HelpOutlineIcon sx={{ fontSize: 16, color: theme.palette.text.secondary, cursor: 'help' }} />
-                  </Tooltip>
-                  <Tooltip title={t.caseSensitive}>
-                    <ToggleButton value="case" size="small" selected={caseSensitive} onChange={() => setCaseSensitive(v => !v)} sx={{ px: 0.75, py: 0.1, fontSize: '0.72rem', textTransform: 'none' }}>
-                      Aa
-                    </ToggleButton>
-                  </Tooltip>
-                  <Tooltip title={t.regex}>
-                    <ToggleButton value="regex" size="small" selected={regex} onChange={() => setRegex(v => !v)} sx={{ px: 0.75, py: 0.1, fontSize: '0.72rem' }}>
-                      .*
-                    </ToggleButton>
-                  </Tooltip>
-                </InputAdornment>
-              ),
-            },
-          }}
-        />
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+      <Header title={t.logs}>
+        <SearchInput value={text} onChange={setText} placeholder={t.searchPlaceholder} help={t.searchHelp}>
+          <Tooltip title={t.caseSensitive}>
+            <ToggleButton value="case" size="small" aria-label={t.caseSensitive} selected={caseSensitive} onChange={() => setCaseSensitive(v => !v)} sx={{ px: 0.75, py: 0.1 }}>Aa</ToggleButton>
+          </Tooltip>
+          <Tooltip title={t.regex}>
+            <ToggleButton value="regex" size="small" aria-label={t.regex} selected={regex} onChange={() => setRegex(v => !v)} sx={{ px: 0.75, py: 0.1 }}>.*</ToggleButton>
+          </Tooltip>
+        </SearchInput>
 
-        <Tooltip title={live ? t.liveOn : t.liveOff}>
-          <span>
-            <Button
-              size="small"
-              variant={live && view.kind === 'latest' ? 'contained' : 'outlined'}
-              color={live && view.kind === 'latest' ? 'success' : 'inherit'}
-              disabled={view.kind !== 'latest'}
-              onClick={() => setLive(v => !v)}
-              startIcon={live ? <PauseIcon sx={{ fontSize: 16 }} /> : <PlayArrowIcon sx={{ fontSize: 16 }} />}
-              sx={{ textTransform: 'none', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
-            >
-              {t.live}
-            </Button>
-          </span>
-        </Tooltip>
-      </PageHeader>
+        <LiveButton live={live && view.kind === 'latest'} disabled={view.kind !== 'latest'} onToggle={() => setLive(v => !v)} />
+      </Header>
 
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 2, py: 0.75, borderBottom: `1px solid ${border}`, flexWrap: 'wrap' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: { xs: 2, md: 3.5 }, pb: 1.5, flexWrap: { xs: 'nowrap', md: 'wrap' }, overflowX: 'auto', flexShrink: 0, '& > *': { flexShrink: 0 } }}>
         {sources && sources.length > 1 && sourceId && (
           <SourcePicker sources={sources} value={selection} onChange={chooseSource} />
         )}
@@ -278,43 +237,39 @@ const LogsPage = () => {
 
         {sourceId && <CategoryPicker sourceId={sourceId} filter={categories} onChange={setCategories} />}
 
-        <Tooltip title={t.onlyExceptions}>
-          <ToggleButton
-            value="exceptions"
-            size="small"
-            selected={exceptionsOnly}
-            onChange={() => {
-              setRegex(false);
-              setText(prev => toggleToken(regex ? '' : prev, EXCEPTIONS_TOKEN));
-            }}
-            sx={{ px: 0.75, py: 0.4 }}
-          >
-            <BugReportOutlinedIcon sx={{ fontSize: 18 }} />
-          </ToggleButton>
-        </Tooltip>
+        <ToggleButton
+          value="exceptions"
+          size="small"
+          selected={exceptionsOnly}
+          onChange={() => {
+            setRegex(false);
+            setText(prev => toggleToken(regex ? '' : prev, EXCEPTIONS_TOKEN));
+          }}
+          sx={{ px: 1.25, whiteSpace: 'nowrap', bgcolor: 'background.paper' }}
+        >
+          {t.withExceptions}
+        </ToggleButton>
       </Box>
 
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, px: 2, py: 0.75, borderBottom: `1px solid ${border}`, flexWrap: 'wrap' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, px: { xs: 2, md: 3.5 }, pb: 1.5, flexWrap: { xs: 'nowrap', md: 'wrap' }, overflowX: 'auto', flexShrink: 0, '& > *': { flexShrink: 0 } }}>
         <LevelChips selected={levels} onToggle={toggleLevel} stats={stats} />
         {categories && (
           <Tooltip title={categories.names.join(', ')}>
             <Chip
-              size="small"
-              color="primary"
               variant="outlined"
               label={categories.names.length === 1
                 ? (categories.mode === 'only' ? t.categoriesOnly : t.categoriesHidden)(categories.names[0])
                 : (categories.mode === 'only' ? t.categoriesOnlyMany : t.categoriesHiddenMany)(categories.names.length)}
               onDelete={() => setCategories(null)}
-              sx={{ maxWidth: 360, fontSize: '0.72rem' }}
+              sx={{ maxWidth: 360 }}
             />
           </Tooltip>
         )}
         <Box sx={{ flex: 1 }} />
         {logs.skipped > 0 && (
-          <Typography sx={{ fontSize: '0.72rem', color: theme.palette.warning.main }}>{t.skipped(logs.skipped)}</Typography>
+          <Typography sx={{ fontSize: '0.8125rem', color: theme.palette.warning.main }}>{t.skipped(logs.skipped)}</Typography>
         )}
-        <Typography sx={{ fontSize: '0.72rem', color: theme.palette.text.secondary, whiteSpace: 'nowrap' }}>
+        <Typography sx={{ fontSize: '0.8125rem', color: theme.palette.text.secondary, whiteSpace: 'nowrap' }}>
           {formatCount(logs.rows.length)} {t.shown}
           {stats?.file
             ? ` · ${stats.file.format ?? '…'} · ${formatBytes(stats.file.length)}${stats.file.indexedBytes < stats.file.length
@@ -328,9 +283,9 @@ const LogsPage = () => {
         <Alert
           severity="info"
           icon={<CenterFocusStrongIcon fontSize="small" />}
-          sx={{ borderRadius: 0, py: 0, alignItems: 'center' }}
+          sx={{ mx: { xs: 2, md: 3.5 }, mb: 1.5, alignItems: 'center' }}
           action={
-            <Button size="small" color="inherit" onClick={backToLatest} sx={{ textTransform: 'none' }}>
+            <Button size="small" color="inherit" onClick={backToLatest}>
               {view.kind === 'context' ? t.backToResults : t.backToLatest}
             </Button>
           }
@@ -341,11 +296,11 @@ const LogsPage = () => {
         </Alert>
       )}
 
-      {error && <Alert severity="error" sx={{ borderRadius: 0 }}>{error}</Alert>}
+      {error && <Alert severity="error" sx={{ mx: { xs: 2, md: 3.5 }, mb: 1.5 }}>{error}</Alert>}
 
-      <Box sx={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>
+      <Box component="section" sx={{ ...cardSx, flex: 1, overflow: 'hidden', display: 'flex', position: 'relative' }}>
         {sources !== null && sources.length === 0 ? (
-          <Typography sx={{ p: 3, color: theme.palette.text.secondary, fontSize: '0.85rem' }}>{t.noSources}</Typography>
+          <Box sx={{ flex: 1 }}><EmptyState title={t.noSourcesTitle} text={t.noSources} /></Box>
         ) : (
           <LogList
             rows={logs.rows}

@@ -40,8 +40,8 @@ const spanRows = (page) => page.getByTestId('span-row');
   if (shots) await page.screenshot({ path: `${shots}/06-traces.png` });
 
   // Errors only: the token goes to the search and the address.
-  await page.getByRole('button', { name: 'Only traces with an error' }).click();
-  const search = page.getByPlaceholder('Search spans, services, attributes…');
+  await page.getByRole('button', { name: 'With errors' }).click();
+  const search = page.getByPlaceholder('Search spans, services, attributes');
   record('errors only: token in the search', (await search.inputValue()) === 'status:error', await search.inputValue());
   const hasErrors = await visible(traceRows(page), 60000);
   await page.waitForTimeout(500);
@@ -65,7 +65,7 @@ const spanRows = (page) => page.getByTestId('span-row');
 
   // To the logs of the trace and back from a log entry.
   await page.getByRole('button', { name: 'Show in logs' }).click();
-  const logSearch = page.getByPlaceholder('Search messages, categories, exceptions, properties…');
+  const logSearch = page.getByPlaceholder('Search messages, categories, exceptions, properties');
   await visible(logSearch);
   record('show in logs: trace filter', (await logSearch.inputValue()) === `trace:${traceId}`, await logSearch.inputValue());
   await visible(page.getByTestId('log-row'));
@@ -107,7 +107,7 @@ const spanRows = (page) => page.getByTestId('span-row');
   const { context, page } = await open({ locale: 'pl-PL' });
   await page.goto(`${base}/monitor/#/traces`);
   record('pl: heading', await visible(page.getByRole('heading', { name: 'Ślady' })));
-  record('pl: search', await visible(page.getByPlaceholder('Szukaj w spanach, usługach, atrybutach…')));
+  record('pl: search', await visible(page.getByPlaceholder('Szukaj w spanach, usługach, atrybutach')));
   await context.close();
 }
 

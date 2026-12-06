@@ -6,12 +6,11 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
 import CenterFocusStrongIcon from '@mui/icons-material/CenterFocusStrong';
-import CloseIcon from '@mui/icons-material/Close';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import FilterAltOutlinedIcon from '@mui/icons-material/FilterAltOutlined';
 import TimelineIcon from '@mui/icons-material/Timeline';
 import BugReportOutlinedIcon from '@mui/icons-material/BugReportOutlined';
-import { useShell } from '@kododo-dev/way-shell';
+import { codeSx, useShell } from '@kododo-dev/way-shell';
 import { useTheme } from '@mui/material/styles';
 import { areTracesExported, fetchEntry } from '../api/api';
 import type { EntryDetail } from '../api/api.model';
@@ -20,6 +19,7 @@ import { formatFullTime } from '../utils/format';
 import { fieldToken } from '../utils/search';
 import { useI18n } from '../i18n/i18n';
 import Highlight from './Highlight';
+import SidePanel from './SidePanel';
 
 interface Props {
   sourceId: string;
@@ -60,12 +60,6 @@ const EntryDetails = ({ sourceId, id, onClose, onFilter, onOnlyCategory, onConte
     return () => { active = false; };
   }, [sourceId, id]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const copy = () => {
     if (!entry) return;
     const text = [entry.message, entry.exception].filter(Boolean).join('\n');
@@ -74,53 +68,52 @@ const EntryDetails = ({ sourceId, id, onClose, onFilter, onOnlyCategory, onConte
 
   const traceId = entry?.traceId ?? entry?.properties.find(p => p.key === 'TraceId')?.value ?? null;
 
-  const label = { fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: theme.palette.text.secondary, mt: 2, mb: 0.5 } as const;
+  const label = { fontSize: '0.8125rem', fontWeight: 500, color: theme.palette.text.secondary, mt: 2, mb: 0.5 } as const;
   const block = {
-    m: 0, p: 1.25, borderRadius: 1, fontSize: '0.78rem', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-    fontFamily: "'IBM Plex Mono', monospace", background: isDark ? '#1b1b1b' : '#f7f7f7',
+    m: 0, p: 1.25, borderRadius: '8px', fontSize: '0.8125rem', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+    fontFamily: codeSx.fontFamily, background: theme.palette.action.hover,
     border: `1px solid ${theme.palette.divider}`,
   } as const;
-  const actionButton = { textTransform: 'none', fontSize: '0.72rem', py: 0.25 } as const;
 
   let content: React.ReactNode;
   if (entry === undefined) {
     content = null;
   } else if (entry === null) {
-    content = <Typography sx={{ fontSize: '0.85rem', color: theme.palette.text.secondary }}>{t.entryGone}</Typography>;
+    content = <Typography sx={{ fontSize: '0.875rem', color: theme.palette.text.secondary }}>{t.entryGone}</Typography>;
   } else {
     content = (
       <>
         <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'baseline', flexWrap: 'wrap' }}>
-          <Typography sx={{ fontWeight: 700, fontSize: '0.85rem', color: levelColor(entry.level, isDark) }}>{entry.level}</Typography>
-          <Typography sx={{ fontSize: '0.8rem', color: theme.palette.text.secondary }}>{formatFullTime(entry.timestamp)}</Typography>
+          <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', color: levelColor(entry.level, isDark) }}>{t.levels[entry.level]}</Typography>
+          <Typography sx={{ fontSize: '0.875rem', color: theme.palette.text.secondary }}>{formatFullTime(entry.timestamp)}</Typography>
         </Box>
         {entry.category && (
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
-            <Typography sx={{ fontSize: '0.78rem', color: theme.palette.text.secondary, wordBreak: 'break-all' }}>{entry.category}</Typography>
+            <Typography sx={{ fontSize: '0.8125rem', color: theme.palette.text.secondary, wordBreak: 'break-all' }}>{entry.category}</Typography>
             <FilterButton title={t.onlyCategory} onClick={() => onOnlyCategory(entry.category!)} />
           </Box>
         )}
 
         <Box sx={{ display: 'flex', gap: 1, mt: 1.5, flexWrap: 'wrap' }}>
-          <Button size="small" variant="outlined" startIcon={<CenterFocusStrongIcon sx={{ fontSize: 16 }} />}
-            onClick={() => onContext(entry.id)} sx={actionButton}>
+          <Button variant="outlined" color="inherit" startIcon={<CenterFocusStrongIcon />}
+            onClick={() => onContext(entry.id)}>
             {t.showContext}
           </Button>
           {traceId && (
-            <Button size="small" variant="outlined" startIcon={<AccountTreeOutlinedIcon sx={{ fontSize: 16 }} />}
-              onClick={() => onRequest(traceId)} sx={actionButton}>
+            <Button variant="outlined" color="inherit" startIcon={<AccountTreeOutlinedIcon />}
+              onClick={() => onRequest(traceId)}>
               {t.sameRequest}
             </Button>
           )}
           {traceId && traces && (
-            <Button size="small" variant="outlined" startIcon={<TimelineIcon sx={{ fontSize: 16 }} />}
-              onClick={() => navigate(wayId, `traces/${traceId}`)} sx={actionButton}>
+            <Button variant="outlined" color="inherit" startIcon={<TimelineIcon />}
+              onClick={() => navigate(wayId, `traces/${traceId}`)}>
               {t.openTrace}
             </Button>
           )}
           {entry.errorFingerprint && sourceId === 'memory' && (
-            <Button size="small" variant="outlined" color="error" startIcon={<BugReportOutlinedIcon sx={{ fontSize: 16 }} />}
-              onClick={() => navigate(wayId, `errors/${entry.errorFingerprint}`)} sx={actionButton}>
+            <Button variant="outlined" color="inherit" startIcon={<BugReportOutlinedIcon />}
+              onClick={() => navigate(wayId, `errors/${entry.errorFingerprint}`)}>
               {t.openError}
             </Button>
           )}
@@ -148,7 +141,7 @@ const EntryDetails = ({ sourceId, id, onClose, onFilter, onOnlyCategory, onConte
         {(entry.properties.length > 0 || entry.traceId) && (
           <>
             <Typography sx={label}>{t.properties}</Typography>
-            <Box component="table" sx={{ borderCollapse: 'collapse', width: '100%', fontSize: '0.78rem' }}>
+            <Box component="table" sx={{ borderCollapse: 'collapse', width: '100%', fontSize: '0.8125rem' }}>
               <tbody>
                 {entry.properties.map((p, i) => (
                   <PropertyRow key={i} name={p.key} value={p.value} onFilter={onFilter} />
@@ -165,37 +158,26 @@ const EntryDetails = ({ sourceId, id, onClose, onFilter, onOnlyCategory, onConte
   }
 
   return (
-    <Box sx={{
-      width: overlay ? '100%' : '42%',
-      minWidth: overlay ? undefined : 360,
-      maxWidth: overlay ? undefined : 760,
-      position: overlay ? 'absolute' : 'relative',
-      inset: overlay ? 0 : undefined,
-      zIndex: overlay ? 2 : undefined,
-      display: 'flex', flexDirection: 'column',
-      borderLeft: `1px solid ${theme.palette.divider}`,
-      background: theme.palette.background.paper,
-    }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', px: 2, height: 40, borderBottom: `1px solid ${theme.palette.divider}`, flexShrink: 0 }}>
-        <Typography sx={{ flex: 1, fontSize: '0.8rem', fontWeight: 700 }}>{t.details}</Typography>
+    <SidePanel
+      onClose={onClose}
+      overlay={overlay}
+      actions={(
         <Tooltip title={t.copy}>
           <span>
-            <IconButton size="small" onClick={copy} disabled={!entry}><ContentCopyIcon sx={{ fontSize: 16 }} /></IconButton>
+            <IconButton aria-label={t.copy} onClick={copy} disabled={!entry}><ContentCopyIcon fontSize="small" /></IconButton>
           </span>
         </Tooltip>
-        <Tooltip title={t.close}>
-          <IconButton size="small" onClick={onClose}><CloseIcon sx={{ fontSize: 18 }} /></IconButton>
-        </Tooltip>
-      </Box>
-      <Box sx={{ flex: 1, overflow: 'auto', p: 2 }}>{content}</Box>
-    </Box>
+      )}
+    >
+      {content}
+    </SidePanel>
   );
 };
 
 const FilterButton = ({ title, onClick }: { title: string; onClick: () => void }) => (
   <Tooltip title={title}>
-    <IconButton size="small" onClick={onClick} sx={{ p: 0.25, opacity: 0.6, '&:hover': { opacity: 1 } }}>
-      <FilterAltOutlinedIcon sx={{ fontSize: 14 }} />
+    <IconButton size="small" aria-label={title} onClick={onClick}>
+      <FilterAltOutlinedIcon sx={{ fontSize: 16 }} />
     </IconButton>
   </Tooltip>
 );
@@ -206,11 +188,11 @@ const PropertyRow = ({ name, value, onFilter }: { name: string; value: string | 
   const cell = { py: 0.5, verticalAlign: 'top', borderBottom: `1px solid ${theme.palette.divider}` } as const;
   const token = value === null ? null : fieldToken(name === 'TraceId' ? 'trace' : name, value);
   return (
-    <Box component="tr" sx={{ '& .filter': { visibility: 'hidden' }, '&:hover .filter': { visibility: 'visible' } }}>
+    <Box component="tr" sx={{ '& .filter': { visibility: 'hidden' }, '&:hover .filter, &:focus-within .filter': { visibility: 'visible' }, '@media (hover: none)': { '& .filter': { visibility: 'visible' } } }}>
       <Box component="td" sx={{ ...cell, pr: 2, color: theme.palette.text.secondary, whiteSpace: 'nowrap' }}>
         {name}
       </Box>
-      <Box component="td" sx={{ ...cell, wordBreak: 'break-all' }}>
+      <Box component="td" sx={{ ...cell, ...codeSx, wordBreak: 'break-all' }}>
         {value ?? <Box component="span" sx={{ color: theme.palette.text.secondary }}>null</Box>}
       </Box>
       <Box component="td" sx={{ ...cell, width: 24 }}>

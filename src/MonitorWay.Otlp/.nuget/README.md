@@ -22,7 +22,7 @@ OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 | `{path}/v1/logs` | log records, with their attributes, trace context and exceptions |
 | `{path}/v1/metrics` | sums, gauges and histograms, as deltas or running totals |
 
-Bodies may be gzip-compressed, up to 32 MB. Exponential histograms and summaries are not kept. Services are told apart by `service.name`.
+Bodies may be gzip-compressed, up to 32 MB. Exponential histograms and summaries are not kept. A metric data point without a time, ahead of the receiver or more than an hour old is kept at the time it was received. Services are told apart by `service.name`.
 
 Outside the Development environment the endpoints answer `403` until you decide who may send: `RequireAuthorization(...)`, `AllowAnonymous()` (for a network only trusted services reach) or a fallback authorization policy. Anyone who can send can fill the memory or plant misleading data.
 

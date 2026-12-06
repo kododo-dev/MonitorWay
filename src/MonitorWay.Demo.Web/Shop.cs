@@ -101,7 +101,6 @@ internal sealed class Shop(ILoggerFactory loggers, Warehouse warehouse)
         }
     }
 
-    /// <summary>Shows a product.</summary>
     public Task BrowseAsync(string product, CancellationToken cancellationToken) =>
         LookUpProductAsync(Random.Shared, product, cancellationToken);
 

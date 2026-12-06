@@ -46,6 +46,43 @@ public class MetricApiTests
     }
 
     [Fact]
+    public async Task MetricTrends_GiveAShortLineOfTheLastHourPerInstrument()
+    {
+        await using var app = await StartAsync();
+        await app.GetTestClient().GetAsync("/metric-tests/1");
+        Collect(app);
+
+        var trends = await PostAsync<TrendDto[]>(app, "GetMetricTrends", new { });
+        var duration = Assert.Single(trends, t => t.Key == Duration);
+        Assert.InRange(duration.Values.Length, 1, 30);
+        // A histogram's line is the number of measurements.
+        Assert.True(duration.Values.Sum(v => v ?? 0) >= 1);
+    }
+
+    [Fact]
+    public async Task MetricTrends_ThatAddUpPastTheLargestNumber_AreLeftOut()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero));
+        using var store = new Kododo.MonitorWay.Memory.MemoryMetricStore(new Kododo.MonitorWay.Memory.MetricStoreOptions(), time);
+        var counter = new Kododo.MonitorWay.Core.Model.MetricInstrument("shop", "bytes", "By", null, Kododo.MonitorWay.Core.Model.MetricKind.Counter);
+        // Each minute is a finite number; three in a row put two into one point of the line, whose sum is not.
+        for (var i = 0; i < 3; i++)
+        {
+            time.Advance(TimeSpan.FromMinutes(1));
+            store.Record(counter, [], time.GetUtcNow(), new Kododo.MonitorWay.Memory.Measurement(double.MaxValue / 1.5));
+        }
+
+        var trends = await new Kododo.MonitorWay.UI.API.GetMetricTrendsHandler(store)
+            .HandleAsync(new Kododo.MonitorWay.UI.API.GetMetricTrends(), CancellationToken.None);
+
+        var values = Assert.Single(trends).Values;
+        Assert.All(values, v => Assert.True(v is null || double.IsFinite(v.Value)));
+        JsonSerializer.Serialize(trends, Json);
+    }
+
+    private sealed record TrendDto(string Key, double?[] Values);
+
+    [Fact]
     public async Task Metrics_AreListed_AndReadAsSeries()
     {
         await using var app = await StartAsync();
