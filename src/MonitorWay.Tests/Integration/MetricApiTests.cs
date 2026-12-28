@@ -1,6 +1,8 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using Kododo.MonitorWay.UI;
+using Kododo.MonitorWay.Memory;
+using Kododo.MonitorWay.Core.Model;
 using Kododo.Way.Shell;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -18,6 +20,25 @@ public class MetricApiTests
 {
     private const string Duration = "Microsoft.AspNetCore.Hosting/http.server.request.duration";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    [Fact]
+    public async Task BusyRouteRetainsErrorsOutsideTopHundredByErrorCount()
+    {
+        await using var app = await StartAsync();
+        var store = app.Services.GetRequiredService<MemoryMetricStore>();
+        var instrument = new MetricInstrument("Microsoft.AspNetCore.Hosting", "http.server.request.duration", "s", null, MetricKind.Histogram);
+        void Record(string route, string status, int count) =>
+            store.Record(instrument, [new("service.name", "rank"), new("http.route", route), new("http.response.status_code", status)],
+                store.Now, new Measurement(count, count));
+
+        Record("/busy", "200", 999);
+        Record("/busy", "500", 1);
+        for (var i = 0; i < 100; i++) Record($"/other/{i}", "500", 2);
+
+        var overview = await PostAsync<OverviewDto>(app, "GetServiceOverview", new { service = "rank" });
+        Assert.Equal(201, overview.TotalErrors);
+        Assert.Equal(1, Assert.Single(overview.Routes, r => r.Route == "/busy").Errors);
+    }
 
     [Fact]
     public async Task Overview_ShowsTheRoutesWithTheirErrorsAndDurations_NotTheUiOwn()
@@ -153,7 +174,7 @@ public class MetricApiTests
     }
 
     private sealed record RouteDto(string? Method, string Route, long Requests, long Errors, double? P95);
-    private sealed record OverviewDto(bool Exported, bool Available, long[] Times, double?[] Requests, long TotalRequests, RouteDto[] Routes);
+    private sealed record OverviewDto(bool Exported, bool Available, long[] Times, double?[] Requests, long TotalRequests, long TotalErrors, RouteDto[] Routes);
     private sealed record AttributeDto(string Key, int Values);
     private sealed record InstrumentDto(string Key, string Kind, string? Unit, AttributeDto[] Attributes, string[] Stats);
     private sealed record SeriesDto(string Label, double?[] Values, double? Total);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Kododo.MonitorWay.UI;
 using Kododo.Way.Shell;
@@ -84,7 +85,21 @@ public sealed class AgentInvestigationTests
     public async Task Metrics_AreListedAndRead()
     {
         await using var app = await StartAsync();
+        // TestServer can deliver the body before ASP.NET Core records the duration.
+        var recorded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meter) =>
+        {
+            if (instrument.Name == "http.server.request.duration") meter.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<double>((_, _, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "http.route" && tag.Value is "/mcp-tests/ok") recorded.TrySetResult();
+        });
+        listener.Start();
         await app.GetTestClient().GetAsync("/mcp-tests/ok");
+        await recorded.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         Collect(app);
         await using var client = await ConnectAsync(app);
 

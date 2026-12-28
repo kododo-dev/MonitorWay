@@ -195,7 +195,8 @@ internal sealed class GetServiceOverviewHandler(MemoryMetricStore store) : IRequ
         bool Failed(KeyValuePair<string, string?>[] attributes) => ofService(attributes) && IsError(attributes);
         var errors = store.Aggregate(instrument.Key, from, to, [], Failed)!;
         var routes = store.Aggregate(instrument.Key, from, to, ByRoute, ofService, maxGroups: 100)!;
-        var routeErrors = store.Aggregate(instrument.Key, from, to, ByRoute, Failed, maxGroups: 100)!
+        // Rank by traffic only. A route in the top 100 can be below the top 100 by errors.
+        var routeErrors = store.Aggregate(instrument.Key, from, to, ByRoute, Failed, maxGroups: store.MaxSeriesPerInstrument)!
             .Groups.ToDictionary(g => g.Key, g => g.Total.Count);
 
         var seconds = all.Resolution.Seconds;
